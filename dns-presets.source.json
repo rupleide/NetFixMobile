@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "revision": 2,
+  "presets": [
+    { "name": "WLRus", "address": "dns.wlrus.cfd", "ai": true },
+    { "name": "Bezmezhau", "address": "dns.bezmezhau.com", "ai": true },
+    { "name": "Comss", "address": "dns.comss.one", "ai": true },
+    { "name": "GeoHide", "address": "dns.geohide.ru", "ai": true },
+    { "name": "Dagami", "address": "dns.dagami.ru", "ai": true },
+    { "name": "Quad9 9.9.9.9", "address": "9.9.9.9" },
+    { "name": "Яндекс 77.88.8.8", "address": "77.88.8.8" }
+  ]
+}
