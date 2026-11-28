@@ -129,6 +129,7 @@ object HelpProbes {
 
     fun preferredYoutube(context: Context): String? {
         com.rupleide.netfix.core.YoutubeClient.chosenPackage(context)?.let { return it }
+        if (isInstalled(context, HelpPlanner.YOUTUBE_PACKAGE)) return HelpPlanner.YOUTUBE_PACKAGE
         val installed = youtubeClients.filter { isInstalled(context, it) }
         val selected = context.getPreferences().selectedAppsWithDefaults()
         return installed.firstOrNull { it in selected } ?: installed.firstOrNull()
@@ -347,6 +348,14 @@ object HelpProbes {
         }
     }
 
+    private fun tgStaleKey(): Boolean {
+        if (!TgProxyController.isRunning) return false
+        val raw = runCatching { NativeProxy.getStats() }.getOrNull() ?: return false
+        val bad = com.rupleide.netfix.core.tgproxy.StaleProxyDetector.counter(raw, "bad") ?: return false
+        val routed = TgProxyStatsSample.parse(raw)?.routedConnections ?: return false
+        return com.rupleide.netfix.core.tgproxy.StaleProxyDetector.staleKey(bad, routed)
+    }
+
     private fun previousVersion(current: String): String? =
         CompatibilityManager.behaviorChoices.filter { VersionOrder.compare(it, current) < 0 }.maxWithOrNull(VersionOrder)
             ?: CompatibilityManager.behaviorChoices.filter { VersionOrder.compare(it, CompatibilityManager.latestVersion) < 0 }.maxWithOrNull(VersionOrder)
@@ -397,6 +406,7 @@ object HelpProbes {
                 tgPortOpen = TgProxyController.isRunning &&
                     TgProxyController.isPortOpen(TgProxyController.DEFAULT_BIND_IP, TgProxyController.getPort(app), 500),
                 tgTrafficFlowing = tgFlow.await(),
+                tgStaleKey = tgSymptom && tgStaleKey(),
                 tgPortMovedFrom = prefs.getInt(TgProxyController.KEY_PORT_MOVED_FROM, -1).takeIf { it > 0 },
                 tgCfPriority = TgProxyController.isCfPriority(app),
                 tgStable = prefs.getBoolean("tg_proxy_wakelock_enabled", false),
@@ -452,7 +462,14 @@ object HelpProbes {
                 tgNewMethodsOff = tgNewMethodsOff(prefs),
                 tgCustomDc = tgCustomDc(app),
                 tgCfFrontOn = CompatibilityManager.tgProxyCfFrontEnabled(prefs),
-                tgCfPlainOn = CompatibilityManager.tgProxyCfPlainEnabled(prefs)
+                tgCfPlainOn = CompatibilityManager.tgProxyCfPlainEnabled(prefs),
+                tgBatterySaverOn = CompatibilityManager.batterySaverEnabled(prefs),
+                noDpiTubeInstalled = com.rupleide.netfix.core.YoutubeClient.noDpiTubeInstalled(app),
+                freezesWithoutNetwork = HelpPlanner.freezesWithoutNetwork(Build.MANUFACTURER, isTv(app)) &&
+                    !ServiceManager.rootMode(app) && CompatibilityManager.reconnectButtonEnabled(prefs),
+                videoNoQuicOffer = !ServiceManager.rootMode(app) &&
+                    com.rupleide.netfix.core.dpibypass.VideoNoQuic.available(prefs) &&
+                    !com.rupleide.netfix.core.dpibypass.VideoNoQuic.userOn(prefs)
             )
         }
     }

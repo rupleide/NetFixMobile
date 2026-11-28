@@ -81,6 +81,7 @@ pub unsafe extern "C" fn StartProxy(
 
     init_logging(is_verbose);
     cfproxy::clear_cfproxy_429_cooldowns();
+    proxy::forget_direct_rejections();
 
     if secret_str.len() == 32 {
         if hex::decode(&secret_str).is_ok() {
@@ -258,10 +259,11 @@ pub unsafe extern "C" fn SetCfProxyCacheDir(c_cache_dir: *const c_char) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SetCfProxyConfig(
     enabled: c_int,
-    _priority: c_int,
+    priority: c_int,
     c_user_domain: *const c_char,
 ) {
     CFPROXY_ENABLED.store(enabled != 0, Ordering::Relaxed);
+    CFPROXY_PRIORITY.store(priority != 0, Ordering::Relaxed);
     let user_domain = cstr_to_string(c_user_domain);
     let mut cfg = CFPROXY.write();
     cfg.user_domain = user_domain.clone();
@@ -296,6 +298,16 @@ pub extern "C" fn SetDirectFastFail(enabled: c_int) {
     cffront::set_direct_fast_fail(enabled != 0);
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn SetTgCfFirst(enabled: c_int) {
+    TG_CF_FIRST.store(enabled != 0, Ordering::Relaxed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn SetTgCfFailover(enabled: c_int) {
+    TG_CF_FAILOVER.store(enabled != 0, Ordering::Relaxed);
+}
+
 /// # Safety
 /// `c_secret` — валидная C-строка или null.
 #[unsafe(no_mangle)]
@@ -314,6 +326,11 @@ pub unsafe extern "C" fn SetSecret(c_secret: *const c_char) {
 pub extern "C" fn GetStats() -> *mut c_char {
     let s = STATS.summary();
     CString::new(s).unwrap_or_default().into_raw()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn TakeLogs() -> *mut c_char {
+    CString::new(crate::config::take_log_lines().replace(' ', "")).unwrap_or_default().into_raw()
 }
 
 #[unsafe(no_mangle)]

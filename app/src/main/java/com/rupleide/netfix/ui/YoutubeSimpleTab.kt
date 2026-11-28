@@ -116,6 +116,7 @@ import com.rupleide.netfix.core.dpibypass.StrategyTestManager.RankedConfig
 import com.rupleide.netfix.core.dpibypass.sanitizePastedByeDpiCommand
 import com.rupleide.netfix.core.dpibypass.StrategyTestManager.VerifyScope
 import com.rupleide.netfix.core.dpibypass.StrategyTester
+import com.rupleide.netfix.core.dpibypass.getPreferences
 import com.rupleide.netfix.ui.components.LocalSheetViewportHeight
 import com.rupleide.netfix.ui.components.NetFixHaptic
 import com.rupleide.netfix.ui.components.Nf
@@ -414,7 +415,7 @@ private fun ReadyScreen(
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         if (LocalIsTv.current) {
             NfTvTwoPane(
-                title = "YouTube и Discord",
+                title = scanTargetsLabel(),
                 rightTitle = "Wi-Fi",
                 left = {
                     CheckCard(VerifyScope.Wifi, onScopeChange, onVerify, focusRequester, navBarFocusRequester)
@@ -455,7 +456,7 @@ private fun ReadyScreen(
         ) {
             item(key = "title") {
                 Text(
-                    text = "YouTube и Discord",
+                    text = scanTargetsLabel(),
                     color = Nf.Text,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 22.sp,
@@ -865,10 +866,13 @@ private fun ScanStage(
     navBarFocusRequester: FocusRequester
 ) {
     val context = LocalContext.current
+    val lowScreen = !com.rupleide.netfix.ui.components.LocalIsTv.current &&
+        androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 560
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (lowScreen) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .widthIn(max = 520.dp)
                 .statusBarsPadding()
                 .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = bottomReserve + 16.dp),
@@ -907,8 +911,8 @@ private fun ScanStage(
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = if (scanning && StrategyTestManager.scanFinalTotal > 0) "Все способы проверены. Сейчас подробно проверяем лучшие. Это займёт около минуты." else if (scanning) "Можно свернуть приложение, проверка продолжится." else "NetFix сам найдёт способ, который работает у вашего интернета.",
-                    color = Nf.TextSub,
+                    text = if (scanning && StrategyTestManager.scanFinalTotal > 0) "Все способы проверены. Сейчас подробно проверяем лучшие. Это займёт около минуты." else if (scanning) "Можно свернуть приложение, проверка продолжится." else if (StrategyTestManager.scanVideoNowhere) "В прошлом подборе сайты YouTube открылись, а видео не загрузилось ни на одном способе. Проверьте ролик. Если не играет, откройте помощника." else "NetFix сам найдёт способ, который работает у вашего интернета.",
+                    color = if (!scanning && StrategyTestManager.scanVideoNowhere) Nf.Yellow else Nf.TextSub,
                     fontWeight = FontWeight.Medium,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -973,7 +977,7 @@ private fun ScanStage(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            if (lowScreen) Spacer(modifier = Modifier.height(8.dp)) else Spacer(modifier = Modifier.weight(1f))
 
             if (scanning) {
                 var confirmFinish by remember { mutableStateOf(false) }
@@ -1116,6 +1120,7 @@ private fun VerifySheet(visible: Boolean, onClose: () -> Unit) {
     val rows = if (verifying || cancelled || selectionVersion < 0) emptyList() else verifyRows(context)
     val failure = if (!verifying && StrategyTestManager.verifyIsError) StrategyTestManager.verifyMessage else ""
     val allFailed = rows.isEmpty() && failure.isNotBlank()
+    val targets = scanTargetsLabel()
 
     val head = when {
         stopping -> SheetHead(Icons.Default.Refresh, Nf.Bright, true, "Останавливаем…", "Подождите пару секунд", "Свернуть")
@@ -1132,7 +1137,7 @@ private fun VerifySheet(visible: Boolean, onClose: () -> Unit) {
             Nf.Bright,
             true,
             "Идёт проверка",
-            StrategyTestManager.verifyMessage.ifBlank { "Проверяем адреса YouTube и Discord" },
+            StrategyTestManager.verifyMessage.ifBlank { "Проверяем адреса $targets" },
             "Свернуть"
         )
         rows.isNotEmpty() || allFailed -> SheetHead(
@@ -1197,9 +1202,13 @@ private fun CheckProgressBanner(name: String, modifier: Modifier = Modifier) {
     ) {
         Text("Проверяем «$name»…", color = Nf.Bright, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         NfProgress(0f, indeterminate = true)
-        Text("Открываем адреса YouTube и Discord", color = Nf.TextSub, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+        Text("Открываем адреса ${scanTargetsLabel()}", color = Nf.TextSub, fontWeight = FontWeight.Medium, fontSize = 12.sp)
     }
 }
+
+@Composable
+internal fun scanTargetsLabel(): String =
+    if (StrategyTester.discordCheckEnabled(LocalContext.current.getPreferences())) "YouTube и Discord" else "YouTube"
 
 @Composable
 private fun CheckResultBanner(name: String, result: RankedConfig, modifier: Modifier = Modifier) {
@@ -1409,7 +1418,13 @@ private fun ChangeSheet(kind: NetworkKind?, onClose: () -> Unit, onVerify: (Veri
                             name = addName,
                             command = addCommand,
                             onNameChange = { addName = it.take(40) },
-                            onCommandChange = { addCommand = it },
+                            onCommandChange = { pasted ->
+                                val shared = if (pasted.contains(com.rupleide.netfix.core.dpibypass.StrategyShare.MARKER)) {
+                                    com.rupleide.netfix.core.dpibypass.StrategyShare.extract(pasted)
+                                } else null
+                                addCommand = shared?.command ?: pasted
+                                if (addName.isBlank() && shared?.name != null) addName = shared.name.take(40)
+                            },
                             entry = entry
                         )
                     } else if (screenKey != null) {
@@ -1855,6 +1870,19 @@ private fun ConfigDetail(
     }
     }
 
+    Box(modifier = entry(3)) {
+        NfButton(
+            text = "Поделиться способом",
+            style = NfButtonStyle.Secondary,
+            onClick = { com.rupleide.netfix.ui.components.shareStrategy(context, nameText, strategy) }
+        )
+        com.rupleide.netfix.ui.components.NewBadge(
+            id = com.rupleide.netfix.core.whatsnew.WhatsNewIds.SHARE_107,
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 10.dp),
+            openWhatsNew = false
+        )
+    }
+
     NfButton(
         text = if (canDelete && confirmDelete) "Точно удалить?" else "Удалить способ",
         style = when {
@@ -1863,7 +1891,7 @@ private fun ConfigDetail(
             else -> NfButtonStyle.Danger
         },
         enabled = canDelete,
-        modifier = entry(3),
+        modifier = entry(4),
         onClick = {
             if (confirmDelete) {
                 StrategyTestManager.deleteStrategy(context, strategy)

@@ -35,16 +35,22 @@ object HelpPlanner {
                 add(HelpFix.AddAppToBypass, !facts.youtubeInBypass && selectedOnly)
                 add(HelpFix.DiscordNotNeeded, facts.discordCheckOn)
                 add(HelpFix.UseNextStrategy)
+                add(HelpFix.VideoWithoutQuic, facts.videoNoQuicOffer)
                 if (!facts.privateDnsActive) dnsChain(facts).forEach { add(it) }
                 add(HelpFix.NetworkAssistant, facts.networkAssistantRisk)
                 add(HelpFix.RestartYoutube, !facts.isTv)
+                add(HelpFix.FrozenAfterNetworkLoss, facts.freezesWithoutNetwork)
                 add(HelpFix.SmartTubeConscrypt, facts.isTv && facts.smartTubeInstalled)
+                add(HelpFix.InstallNoDpiTube, !facts.noDpiTubeInstalled)
                 add(HelpFix.AdviceVpn)
             }
             HelpSymptom.YoutubeSlow -> {
                 add(HelpFix.DiscordNotNeeded, facts.discordCheckOn)
+                if (!facts.systemDnsWorks && !facts.privateDnsActive) dnsChain(facts).forEach { add(it) }
                 add(HelpFix.UseFasterVideoStrategy)
+                add(HelpFix.VideoWithoutQuic, facts.videoNoQuicOffer)
                 add(HelpFix.NetworkAssistant, facts.networkAssistantRisk)
+                add(HelpFix.InstallNoDpiTube, !facts.noDpiTubeInstalled)
                 add(HelpFix.AdviceVpn)
             }
             HelpSymptom.YoutubeFromDesktop -> {
@@ -67,8 +73,10 @@ object HelpPlanner {
                 add(HelpFix.CheckCfServers, facts.tgCfEnabled)
                 add(HelpFix.TgCfPriorityOff, facts.tgCfPriority)
                 add(HelpFix.TgWatchdogOn, !facts.watchdogOn)
+                add(HelpFix.TgBatterySaverOff, facts.tgBatterySaverOn)
             }
             HelpSymptom.TelegramDrops -> {
+                add(HelpFix.TgReconnect, facts.tgStaleKey)
                 add(HelpFix.TgNewMethods, facts.tgNewMethodsOff)
                 add(HelpFix.TgDcAuto, facts.tgCustomDc)
                 add(HelpFix.CheckCfServers, facts.tgCfEnabled && facts.tgCfPinned != null)
@@ -79,6 +87,7 @@ object HelpPlanner {
                 add(HelpFix.VendorAutostart)
                 add(HelpFix.NetworkAssistant, facts.networkAssistantRisk)
                 add(HelpFix.CheckCfServers, facts.tgCfEnabled)
+                add(HelpFix.TgBatterySaverOff, facts.tgBatterySaverOn)
             }
             HelpSymptom.TelegramSlowMedia -> {
                 add(HelpFix.TgCfFrontOff, facts.tgCfFrontOn)
@@ -124,18 +133,23 @@ object HelpPlanner {
                 add(HelpFix.DnsSystem, facts.tunnelDns != TunnelDnsMode.System && facts.onEthernet && !facts.privateDnsActive)
                 add(HelpFix.DiscordNotNeeded, facts.discordCheckOn)
                 add(HelpFix.UseNextStrategy)
+                add(HelpFix.VideoWithoutQuic, facts.videoNoQuicOffer)
                 if (!facts.privateDnsActive) dnsChain(facts).forEach { add(it) }
                 add(HelpFix.SmartTubeConscrypt, facts.smartTubeInstalled)
+                add(HelpFix.InstallNoDpiTube, !facts.noDpiTubeInstalled)
                 add(HelpFix.AdviceSmartTube, facts.smartTubeInstalled && facts.oldAndroid)
             }
             HelpSymptom.ScanZero -> {
+                val hasCauses = plan.isNotEmpty() || !facts.behaviorLatest
                 add(HelpFix.NetworkLatest, !facts.behaviorLatest)
                 add(HelpFix.DiscordNotNeeded, facts.discordCheckOn)
-                add(HelpFix.RescanNetwork, plan.isNotEmpty() && HelpFix.DiscordNotNeeded !in plan)
+                add(HelpFix.RestartNetFix)
+                add(HelpFix.RescanNetwork, hasCauses && HelpFix.DiscordNotNeeded !in plan)
                 add(HelpFix.ResetSettings)
                 add(HelpFix.AdviceVpn)
             }
             HelpSymptom.StopsInBackground -> {
+                add(HelpFix.FrozenAfterNetworkLoss, facts.freezesWithoutNetwork)
                 add(HelpFix.BatteryUnrestricted, facts.batteryRestricted)
                 add(HelpFix.VendorAutostart)
                 add(HelpFix.NetworkAssistant, facts.networkAssistantRisk)
@@ -236,8 +250,9 @@ object HelpPlanner {
             else ok("Частный DNS$host работает")
         }
         if (facts.networkDnsSpoofed) bad("Сеть отдаёт неправильные адреса сайтов, способы так не проверить")
+        if (!facts.systemDnsWorks && !facts.privateDnsActive && facts.internetDirect) warn("DNS вашей сети не отдаёт адрес youtube.com")
         if (facts.networkAssistantRisk) warn("Включены Wi-Fi и мобильная сеть, «Сетевой ассистент» может уводить трафик мимо NetFix")
-        if (facts.batteryRestricted && symptom in setOf(HelpSymptom.TelegramDrops, HelpSymptom.StopsInBackground)) warn("Телефон может усыплять NetFix в фоне")
+        if (facts.batteryRestricted && symptom in setOf(HelpSymptom.TelegramDrops, HelpSymptom.StopsInBackground)) warn("${if (facts.isTv) "Приставка" else "Телефон"} может усыплять NetFix в фоне")
 
         val tgSymptom = symptom == HelpSymptom.TelegramNoConnect || symptom == HelpSymptom.TelegramDrops || symptom == HelpSymptom.TelegramSlowMedia
         if (tgSymptom) {
@@ -245,6 +260,7 @@ object HelpPlanner {
             else if (!facts.tgPortOpen) bad("Прокси Telegram запущен, но порт не отвечает")
             else ok("Прокси Telegram работает")
             facts.tgPortMovedFrom?.let { warn("Порт прокси сменился с $it, в Telegram мог остаться старый") }
+            if (facts.tgStaleKey) bad("Telegram подключается со старым ключом прокси. Остался прокси от прошлой установки NetFix")
             when (facts.tgTrafficFlowing) {
                 false -> warn("Через прокси сейчас не идёт трафик")
                 true -> ok("Через прокси идёт трафик")
@@ -321,6 +337,9 @@ object HelpPlanner {
         HelpSymptom.Discord -> DISCORD_PACKAGE
         else -> null
     }
+
+    fun freezesWithoutNetwork(manufacturer: String?, isTv: Boolean): Boolean =
+        !isTv && manufacturer?.lowercase() in setOf("oneplus", "oppo", "realme")
 
     val cloudflareApps = setOf("com.openai.chatgpt", "com.discord")
 

@@ -3,19 +3,94 @@ package com.rupleide.netfix.core.debug
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import com.rupleide.netfix.BuildConfig
 import com.rupleide.netfix.core.dpibypass.appListMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 object AppDebugManager {
-    private const val MAX_LOGS = 2500
+    private const val MAX_LOGS = 20_000
     private val logs = java.util.ArrayList<String>()
     private val dateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     private var isEnabled = false
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var statsSampler: Thread? = null
     private const val STATS_INTERVAL_MS = 10_000L
+    const val CORE_LOG_PREFIX = "Ядро TG:"
+    const val CORE_PROBLEM_MARK = "Ядро TG: ⚠"
+    private const val CORE_LOG_POLL_MS = 1_000L
+    private const val POWER_POLL_MS = 60_000L
+    private val coreProblemPrefixes = listOf("[WARN] ", "[ERROR] ")
+    private const val CORE_DEBUG_PREFIX = "[DEBUG] "
+    private var coreLogPoller: Thread? = null
+    private var powerReceiver: android.content.BroadcastReceiver? = null
+
+    private fun coreLogLines(): List<String> {
+        val raw = try {
+            com.rupleide.netfix.core.tgproxy.NativeProxy.takeLogs()
+        } catch (_: Throwable) {
+            null
+        } ?: return emptyList()
+        return raw.lineSequence()
+            .filter { it.isNotBlank() }
+            .map { line ->
+                val problemPrefix = coreProblemPrefixes.firstOrNull { line.startsWith(it) }
+                when {
+                    problemPrefix != null -> "$CORE_PROBLEM_MARK ${line.removePrefix(problemPrefix).trim()}"
+                    else -> "$CORE_LOG_PREFIX ${line.removePrefix(CORE_DEBUG_PREFIX).trim()}"
+                }
+            }
+            .toList()
+    }
+
+    private fun describePower(appContext: Context): String {
+        val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        val parts = mutableListOf<String>()
+        parts += "без оптимизации батареи=${powerManager.isIgnoringBatteryOptimizations(appContext.packageName)}"
+        parts += "экономия заряда=${powerManager.isPowerSaveMode}"
+        parts += "сон Doze=${powerManager.isDeviceIdleMode}"
+        parts += "экран=${if (powerManager.isInteractive) "включён" else "выключен"}"
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val activityManager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            parts += "фон ограничен=${activityManager.isBackgroundRestricted}"
+            val usageStats = appContext.getSystemService(Context.USAGE_STATS_SERVICE) as android.app.usage.UsageStatsManager
+            parts += "группа ожидания=${usageStats.appStandbyBucket}"
+        }
+        return parts.joinToString(", ")
+    }
+
+    private fun describeTelegramClients(appContext: Context): String {
+        val installed = com.rupleide.netfix.core.help.HelpReport.telegramPackages.mapNotNull { packageName ->
+            try {
+                val info = appContext.packageManager.getPackageInfo(packageName, 0)
+                "$packageName ${info.versionName}"
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return if (installed.isEmpty()) "не найдены" else installed.joinToString(", ")
+    }
+
+    private fun startPowerRecording(appContext: Context) {
+        log("Питание: ${describePower(appContext)}")
+        log("Клиенты Telegram: ${describeTelegramClients(appContext)}")
+        if (powerReceiver != null) return
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                log("Питание изменилось (${intent.action?.substringAfterLast('.')}): ${describePower(appContext)}")
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(android.os.PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+        }
+        try {
+            appContext.registerReceiver(receiver, filter)
+            powerReceiver = receiver
+        } catch (_: Exception) {
+        }
+    }
 
     fun i(tag: String, msg: String) {
         log("$tag: $msg")
@@ -49,11 +124,12 @@ object AppDebugManager {
 
     fun init(context: Context) {
         val prefs = context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
-        isEnabled = prefs.getBoolean("debug_log_enabled", false)
+        isEnabled = BuildConfig.DEBUG || prefs.getBoolean("debug_log_enabled", false)
         if (isEnabled) startBackgroundRecording(context.applicationContext)
     }
 
     fun setEnabled(context: Context, enabled: Boolean) {
+        if (BuildConfig.DEBUG) return
         isEnabled = enabled
         val prefs = context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
         prefs.edit().putBoolean("debug_log_enabled", enabled).apply()
@@ -132,6 +208,38 @@ object AppDebugManager {
             sampler.start()
             statsSampler = sampler
         }
+        if (coreLogPoller == null) {
+            val poller = Thread {
+                var lastPower = ""
+                var lastPowerCheck = 0L
+                while (!Thread.currentThread().isInterrupted) {
+                    try {
+                        Thread.sleep(CORE_LOG_POLL_MS)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    coreLogLines().forEach { log(it) }
+                    val now = System.currentTimeMillis()
+                    if (now - lastPowerCheck >= POWER_POLL_MS) {
+                        lastPowerCheck = now
+                        val power = try {
+                            describePower(appContext)
+                        } catch (_: Throwable) {
+                            ""
+                        }
+                        if (power.isNotEmpty() && power != lastPower) {
+                            if (lastPower.isNotEmpty()) log("Питание: $power")
+                            lastPower = power
+                        }
+                    }
+                }
+            }
+            poller.isDaemon = true
+            poller.name = "netfix-core-log"
+            poller.start()
+            coreLogPoller = poller
+        }
+        startPowerRecording(appContext)
     }
 
     private fun stopBackgroundRecording(appContext: Context) {
@@ -145,6 +253,15 @@ object AppDebugManager {
         networkCallback = null
         statsSampler?.interrupt()
         statsSampler = null
+        coreLogPoller?.interrupt()
+        coreLogPoller = null
+        powerReceiver?.let {
+            try {
+                appContext.unregisterReceiver(it)
+            } catch (_: Exception) {
+            }
+        }
+        powerReceiver = null
     }
 
     fun isLoggingEnabled(): Boolean = isEnabled
@@ -183,7 +300,7 @@ object AppDebugManager {
         }
     }
 
-    fun generateSystemInfoDump(context: Context): String {
+    fun generateSystemInfoDump(context: Context, includeSelectedApps: Boolean = true): String {
         val sb = java.lang.StringBuilder()
         sb.append("=== NetFix Mobile System Info ===\n")
         sb.append("Устройство: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (API ${android.os.Build.VERSION.SDK_INT})\n")
@@ -275,7 +392,9 @@ object AppDebugManager {
                 sb.append("Обход приложений: ${if (appListMode == com.rupleide.netfix.core.dpibypass.AppListMode.AllTraffic) "все приложения" else "только выбранные"}\n")
                 val allowedApps = prefs.getStringSet("selected_apps", null)
                 if (allowedApps != null && appListMode == com.rupleide.netfix.core.dpibypass.AppListMode.SelectedAppsOnly) {
-                    sb.append("Выбранные приложения для VPN (${allowedApps.size}): ${allowedApps.joinToString(", ")}\n")
+                    sb.append("Выбранные приложения для VPN (${allowedApps.size})")
+                    if (includeSelectedApps) sb.append(": ${allowedApps.joinToString(", ")}")
+                    sb.append('\n')
                 }
             }
             val compatEnabled = com.rupleide.netfix.core.compat.CompatFeature.entries

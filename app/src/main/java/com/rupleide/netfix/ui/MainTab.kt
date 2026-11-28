@@ -5,6 +5,8 @@ import com.rupleide.netfix.core.dpibypass.launchIntentWithLeanback
 import androidx.compose.ui.draw.rotate
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Download
 import com.rupleide.netfix.ui.components.Nf
 import com.rupleide.netfix.ui.components.NfTvButton
 import com.rupleide.netfix.ui.components.nfTvFocus
@@ -135,6 +137,40 @@ private const val AURA_CYCLE_SECONDS = 18f
 private const val LATENCY_FIRST_ATTEMPTS = 6
 private const val LATENCY_RETRY_MS = 3000L
 private const val LATENCY_SLOW_RETRY_MS = 30_000L
+
+internal object TvClientLadder {
+    const val OFFICIAL = "official"
+    const val SMARTTUBE = "smarttube"
+    const val NODPITUBE = "nodpitube"
+    const val PENDING_KEY = "tv_client_verdict_pending"
+    const val PENDING_AT_KEY = "tv_client_verdict_pending_at"
+    const val MIN_AWAY_MS = 10_000L
+    const val MAX_AWAY_MS = 60 * 60_000L
+
+    fun okKey(step: String) = "tv_client_ok_$step"
+
+    fun next(step: String): String? = when (step) {
+        OFFICIAL -> SMARTTUBE
+        SMARTTUBE -> NODPITUBE
+        else -> null
+    }
+
+    fun label(step: String?): String = when (step) {
+        SMARTTUBE -> "SmartTube"
+        NODPITUBE -> "NoDpiTube"
+        else -> "YouTube"
+    }
+
+    fun reset(prefs: android.content.SharedPreferences) {
+        prefs.edit()
+            .remove(PENDING_KEY)
+            .remove(PENDING_AT_KEY)
+            .remove(okKey(OFFICIAL))
+            .remove(okKey(SMARTTUBE))
+            .remove(okKey(NODPITUBE))
+            .apply()
+    }
+}
 
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawOrbAura(
     auraClock: Float,
@@ -271,16 +307,41 @@ fun MainTab(
     var smartTubeDownloadProgress by remember { mutableStateOf(0f) }
     var smartTubeInstalled by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val launchYoutubeClient: (Boolean) -> Unit = { isTv ->
+        if (com.rupleide.netfix.core.YoutubeClient.noDpiTubeAwaitingInstall(context)) {
+            if (!isDownloadingSmartTube) {
+                scope.launch {
+                    isDownloadingSmartTube = true
+                    smartTubeDownloadProgress = 0f
+                    val url = com.rupleide.netfix.core.update.UpdateManager.getNoDpiTubeLatestUrl()
+                    com.rupleide.netfix.core.update.UpdateManager.downloadAndInstallApk(
+                        context = context,
+                        downloadUrl = url,
+                        fileName = "nodpitube.apk",
+                        onProgress = { progress -> smartTubeDownloadProgress = progress },
+                        onError = { isDownloadingSmartTube = false }
+                    )
+                    isDownloadingSmartTube = false
+                }
+            }
+        } else {
+            try { context.startActivity(com.rupleide.netfix.core.YoutubeClient.launchIntent(context, isTv)) } catch (_: Exception) {}
+        }
+    }
     var showUnloadDialog by remember { mutableStateOf(false) }
     var showHintDialog by remember { mutableStateOf(false) }
     val hintPrefs = remember { context.getSharedPreferences("netfix_hints", Context.MODE_PRIVATE) }
     var showAssistantSheet by remember { mutableStateOf(false) }
     com.rupleide.netfix.data.TrackActionSheetVisible(showUpdateDialog || showUnloadDialog || showHintDialog || showAssistantSheet)
 
+    var youtubeClientLabel by remember { mutableStateOf(com.rupleide.netfix.core.YoutubeClient.buttonLabel(context)) }
+    var noDpiTubeMissing by remember { mutableStateOf(com.rupleide.netfix.core.YoutubeClient.noDpiTubeAwaitingInstall(context)) }
     val lifecycleOwnerForSmartTube = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwnerForSmartTube) {
         lifecycleOwnerForSmartTube.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             smartTubeInstalled = com.rupleide.netfix.core.update.UpdateManager.isSmartTubeInstalled(context)
+            youtubeClientLabel = com.rupleide.netfix.core.YoutubeClient.buttonLabel(context)
+            noDpiTubeMissing = com.rupleide.netfix.core.YoutubeClient.noDpiTubeAwaitingInstall(context)
         }
     }
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -573,10 +634,17 @@ fun MainTab(
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
+            override fun onReceive(receiverContext: Context?, intent: Intent?) {
                 currentStatus = appStatus.first
                 if (currentStatus == AppStatus.Halted) {
                     isStarting = false
+                }
+                if (intent?.action == FAILED_BROADCAST && prefs.getBoolean("wants_youtube_bypass", true)) {
+                    val consent = runCatching { ServiceManager.prepare(context) }.getOrNull()
+                    if (consent != null) {
+                        android.widget.Toast.makeText(context, "Android забрал у NetFix разрешение на VPN. Разрешите снова", android.widget.Toast.LENGTH_LONG).show()
+                        vpnLauncher.launchVpnConsentSafely(consent)
+                    }
                 }
             }
         }
@@ -659,7 +727,7 @@ fun MainTab(
             stopAll()
         } else {
             val hintCount = hintPrefs.getInt("long_press_hint_count", 0)
-            if (hintCount < 1) {
+            if (hintCount < 1 && !tvMode && !isSmartTvDevice) {
                 hintPrefs.edit().putInt("long_press_hint_count", hintCount + 1).apply()
                 showHintDialog = true
             } else {
@@ -845,10 +913,66 @@ fun MainTab(
                 }
             }
 
+            var clientVerdictStep by remember { mutableStateOf<String?>(null) }
+            var clientOfferStep by remember { mutableStateOf<String?>(null) }
+            var clientLadderEnd by remember { mutableStateOf(false) }
+            var clientOfferMissing by remember { mutableStateOf(false) }
+            com.rupleide.netfix.data.TrackActionSheetVisible(clientVerdictStep != null || clientOfferStep != null || clientLadderEnd)
+
+            fun currentClientStep(): String? {
+                val chosenClient = prefs.getString(com.rupleide.netfix.core.YoutubeClient.KEY, null)
+                return when {
+                    prefs.getString("youtube_mode", "official") == "smarttube" -> TvClientLadder.SMARTTUBE
+                    chosenClient == com.rupleide.netfix.core.YoutubeClient.NODPITUBE -> TvClientLadder.NODPITUBE
+                    chosenClient == null || chosenClient == com.rupleide.netfix.core.YoutubeClient.OFFICIAL -> TvClientLadder.OFFICIAL
+                    else -> null
+                }
+            }
+
+            fun switchClientStep(step: String) {
+                when (step) {
+                    TvClientLadder.SMARTTUBE -> {
+                        prefs.edit().putString("youtube_mode", "smarttube").putBoolean("yt_check_failed", true).apply()
+                        com.rupleide.netfix.core.YoutubeClient.choose(context, null)
+                    }
+                    TvClientLadder.NODPITUBE -> {
+                        prefs.edit().putString("youtube_mode", "official").apply()
+                        com.rupleide.netfix.core.YoutubeClient.choose(context, com.rupleide.netfix.core.YoutubeClient.NODPITUBE)
+                    }
+                }
+                youtubeClientLabel = com.rupleide.netfix.core.YoutubeClient.buttonLabel(context)
+                noDpiTubeMissing = com.rupleide.netfix.core.YoutubeClient.noDpiTubeAwaitingInstall(context)
+                ytTick++
+            }
+
+            fun armClientVerdict() {
+                val step = currentClientStep() ?: return
+                if (currentStatus != AppStatus.Running || prefs.getBoolean(TvClientLadder.okKey(step), false)) return
+                prefs.edit()
+                    .putString(TvClientLadder.PENDING_KEY, step)
+                    .putLong(TvClientLadder.PENDING_AT_KEY, System.currentTimeMillis())
+                    .commit()
+            }
+
+            fun closeClientVerdict() {
+                prefs.edit().remove(TvClientLadder.PENDING_KEY).remove(TvClientLadder.PENDING_AT_KEY).apply()
+                clientVerdictStep = null
+            }
+
             DisposableEffect(lifecycleOwner) {
                 val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_RESUME && prefs.getBoolean("yt_check_pending", false)) {
+                    if (event != Lifecycle.Event.ON_RESUME) return@LifecycleEventObserver
+                    if (prefs.getBoolean("yt_check_pending", false)) {
                         showYoutubeVerdict = true
+                    }
+                    val pending = prefs.getString(TvClientLadder.PENDING_KEY, null)
+                    if (pending != null && clientVerdictStep == null && !showYoutubeVerdict) {
+                        val away = System.currentTimeMillis() - prefs.getLong(TvClientLadder.PENDING_AT_KEY, 0L)
+                        if (away in TvClientLadder.MIN_AWAY_MS..TvClientLadder.MAX_AWAY_MS) {
+                            clientVerdictStep = pending
+                        } else {
+                            prefs.edit().remove(TvClientLadder.PENDING_KEY).remove(TvClientLadder.PENDING_AT_KEY).apply()
+                        }
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
@@ -868,12 +992,17 @@ fun MainTab(
                     if (offerYoutubeCheck) {
                         showYoutubeCheck = true
                     } else if (smartTubeInstalled) {
+                        armClientVerdict()
                         com.rupleide.netfix.core.update.UpdateManager.openSmartTube(context)
                     } else {
                         installSmartTube()
                     }
+                } else if (currentClientStep() == TvClientLadder.OFFICIAL && officialYoutubeIntent() == null) {
+                    clientOfferMissing = true
+                    clientOfferStep = TvClientLadder.SMARTTUBE
                 } else {
-                    try { context.startActivity(com.rupleide.netfix.core.YoutubeClient.launchIntent(context, true)) } catch (_: Exception) {}
+                    if (!com.rupleide.netfix.core.YoutubeClient.noDpiTubeAwaitingInstall(context)) armClientVerdict()
+                    launchYoutubeClient(true)
                 }
             }
             val statusDot = when (globeStatus) {
@@ -897,12 +1026,13 @@ fun MainTab(
             }
             val tgSubtitle = if (tgEnabled) "Прокси работает" else "Сначала включите обход"
             val ytMode = prefs.getString("youtube_mode", "official") ?: "official"
-            val ytTitle = if (ytMode == "smarttube") "SmartTube" else com.rupleide.netfix.core.YoutubeClient.buttonLabel(context)
+            val ytTitle = if (ytMode == "smarttube") "SmartTube" else youtubeClientLabel
             val ytSubtitle = when {
                 ytAwaitStart -> "Включаем обход…"
                 isDownloadingSmartTube -> "Скачивание: ${(smartTubeDownloadProgress * 100).toInt()}%"
                 offerYoutubeCheck -> "Проверить работу"
                 ytMode == "smarttube" && !smartTubeInstalled -> "Нажмите, чтобы установить"
+                ytMode != "smarttube" && noDpiTubeMissing -> "Нажмите, чтобы установить"
                 ytEnabled -> "Готов к запуску"
                 else -> "Сначала включите обход"
             }
@@ -999,7 +1129,7 @@ fun MainTab(
                                 iconRes = R.drawable.ic_youtube,
                                 title = ytTitle,
                                 subtitle = ytSubtitle,
-                                active = ytEnabled || offerYoutubeCheck || (ytMode == "smarttube" && !smartTubeInstalled),
+                                active = ytEnabled || offerYoutubeCheck || (ytMode == "smarttube" && !smartTubeInstalled) || (ytMode != "smarttube" && noDpiTubeMissing),
                                 modifier = Modifier.weight(1f),
                                 onClick = openYoutube
                             )
@@ -1130,6 +1260,104 @@ fun MainTab(
                     }
                 )
             }
+            val verdictStep = clientVerdictStep
+            com.rupleide.netfix.ui.components.NfBottomSheet(
+                visible = verdictStep != null,
+                onDismiss = { closeClientVerdict() },
+                icon = androidx.compose.material.icons.Icons.Default.PlayArrow,
+                title = "Видео работает?",
+                subtitle = "",
+                closeLabel = "Спросить позже"
+            ) { entry ->
+                Text(
+                    text = "Вы вернулись из ${TvClientLadder.label(verdictStep)}. Видео открывается и идёт без зависаний?",
+                    color = Nf.TextSub,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = entry(0)
+                )
+                com.rupleide.netfix.ui.components.NfButton(
+                    text = "Да, работает",
+                    modifier = entry(1),
+                    onClick = {
+                        verdictStep?.let { prefs.edit().putBoolean(TvClientLadder.okKey(it), true).apply() }
+                        closeClientVerdict()
+                    }
+                )
+                com.rupleide.netfix.ui.components.NfButton(
+                    text = "Нет, не работает",
+                    style = com.rupleide.netfix.ui.components.NfButtonStyle.Secondary,
+                    modifier = entry(2),
+                    onClick = {
+                        val next = verdictStep?.let { TvClientLadder.next(it) }
+                        closeClientVerdict()
+                        clientOfferMissing = false
+                        scope.launch {
+                            delay(450)
+                            if (next != null) clientOfferStep = next else clientLadderEnd = true
+                        }
+                    }
+                )
+            }
+            val offerStep = clientOfferStep
+            com.rupleide.netfix.ui.components.NfBottomSheet(
+                visible = offerStep != null,
+                onDismiss = { clientOfferStep = null },
+                icon = androidx.compose.material.icons.Icons.Default.Download,
+                title = "Попробуем ${TvClientLadder.label(offerStep)}",
+                subtitle = "",
+                closeLabel = "Не сейчас"
+            ) { entry ->
+                Text(
+                    text = (if (clientOfferMissing) "Официального YouTube на этом ТВ нет. " else "") + if (offerStep == TvClientLadder.NODPITUBE) {
+                        "NoDpiTube это тот же SmartTube со своим обходом блокировок. Помогает, когда видео не идёт даже через NetFix. NetFix скачает его, а установить нужно будет одним нажатием."
+                    } else {
+                        "SmartTube легче официального YouTube и лучше работает на ТВ, без рекламы. NetFix скачает его, а установить нужно будет одним нажатием."
+                    },
+                    color = Nf.TextSub,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = entry(0)
+                )
+                com.rupleide.netfix.ui.components.NfButton(
+                    text = "Перейти на ${TvClientLadder.label(offerStep)}",
+                    modifier = entry(1),
+                    onClick = {
+                        val step = offerStep ?: return@NfButton
+                        clientOfferStep = null
+                        switchClientStep(step)
+                        if (step == TvClientLadder.SMARTTUBE) {
+                            if (smartTubeInstalled) {
+                                armClientVerdict()
+                                com.rupleide.netfix.core.update.UpdateManager.openSmartTube(context)
+                            } else {
+                                installSmartTube()
+                            }
+                        } else {
+                            launchYoutubeClient(true)
+                        }
+                    }
+                )
+            }
+            com.rupleide.netfix.ui.components.NfBottomSheet(
+                visible = clientLadderEnd,
+                onDismiss = { clientLadderEnd = false },
+                icon = androidx.compose.material.icons.Icons.Default.Info,
+                title = "Попробуйте помощника",
+                subtitle = "",
+                closeLabel = "Понятно"
+            ) { entry ->
+                Text(
+                    text = "Не помог ни YouTube, ни SmartTube, ни NoDpiTube. Откройте «Информация» → «?» и выберите «YouTube не открывается»: помощник проверит сеть и подскажет, что делать.",
+                    color = Nf.TextSub,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = entry(0)
+                )
+            }
         } else if (isLandscape) {
             Row(
                 modifier = Modifier
@@ -1157,7 +1385,7 @@ fun MainTab(
                     )
 
                     val tgButtonEnabled = isRunning
-                    val ytButtonEnabled = currentStatus == AppStatus.Running
+                    val ytButtonEnabled = currentStatus == AppStatus.Running || noDpiTubeMissing
 
                     val tgInteractionSource = remember { MutableInteractionSource() }
                     val tgPressed by tgInteractionSource.collectIsPressedAsState()
@@ -1317,7 +1545,7 @@ fun MainTab(
                                                 }
                                             }
                                         } else {
-                                            try { context.startActivity(com.rupleide.netfix.core.YoutubeClient.launchIntent(context, isSmartTv)) } catch (_: Exception) {}
+                                            launchYoutubeClient(isSmartTv)
                                         }
                                     }
                                     .padding(vertical = 14.dp),
@@ -1341,7 +1569,7 @@ fun MainTab(
                                             if (youtubeMode == "smarttube") {
                                                 if (smartTubeInstalled) "SmartTube" else "Установить SmartTube"
                                             } else {
-                                                com.rupleide.netfix.core.YoutubeClient.buttonLabel(context)
+                                                youtubeClientLabel
                                             }
                                         },
                                         fontSize = 13.sp,
@@ -1536,7 +1764,7 @@ fun MainTab(
                 )
 
                     val tgButtonEnabled = isRunning
-                    val ytButtonEnabled = currentStatus == AppStatus.Running
+                    val ytButtonEnabled = currentStatus == AppStatus.Running || noDpiTubeMissing
 
                     val tgInteractionSource = remember { MutableInteractionSource() }
                     val tgPressed by tgInteractionSource.collectIsPressedAsState()
@@ -1703,7 +1931,7 @@ fun MainTab(
                                                 }
                                             }
                                         } else {
-                                            try { context.startActivity(com.rupleide.netfix.core.YoutubeClient.launchIntent(context, isSmartTv)) } catch (_: Exception) {}
+                                            launchYoutubeClient(isSmartTv)
                                         }
                                     }
                                     .padding(vertical = 14.dp),
@@ -1727,7 +1955,7 @@ fun MainTab(
                                             if (youtubeMode == "smarttube") {
                                                 if (smartTubeInstalled) "SmartTube" else "Установить SmartTube"
                                             } else {
-                                                com.rupleide.netfix.core.YoutubeClient.buttonLabel(context)
+                                                youtubeClientLabel
                                             }
                                         },
                                         fontSize = 13.sp,
@@ -1762,7 +1990,7 @@ fun MainTab(
                 com.rupleide.netfix.core.update.UpdateManager.downloadAndInstallApk(
                     context = context,
                     downloadUrl = updateInfo!!.downloadUrl,
-                    fileName = "update.apk",
+                    fileName = com.rupleide.netfix.core.update.UpdateManager.UPDATE_FILE,
                     onProgress = { progress ->
                         updateDownloadProgress = progress
                     },
@@ -1772,8 +2000,10 @@ fun MainTab(
                     }
                 )
                 isDownloadingUpdate = false
-                showUpdateDialog = false
-                com.rupleide.netfix.data.forceUpdateTestGlobal = false
+                if (updateErrorMessage == null) {
+                    showUpdateDialog = false
+                    com.rupleide.netfix.data.forceUpdateTestGlobal = false
+                }
             }
         },
         onLater = {

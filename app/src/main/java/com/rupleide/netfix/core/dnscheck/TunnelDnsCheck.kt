@@ -27,22 +27,14 @@ import java.net.InetAddress
 
 data class DnsCheckTarget(val label: String, val hosts: List<String>)
 
-data class TunnelDnsPreset(val name: String, val address: String)
+data class TunnelDnsPreset(val name: String, val address: String, val ai: Boolean = false)
 
 object TunnelDnsCatalog {
     const val SYSTEM = "Системный"
     const val CLOUDFLARE = "Cloudflare 1.1.1.1"
     const val CUSTOM = "Свой адрес"
 
-    val presets = listOf(
-        TunnelDnsPreset("WLRus", "dns.wlrus.cfd"),
-        TunnelDnsPreset("Bezmezhau", "dns.bezmezhau.com"),
-        TunnelDnsPreset("Comss", "dns.comss.one"),
-        TunnelDnsPreset("GeoHide", "dns.geohide.ru"),
-        TunnelDnsPreset("Dagami", "dns.dagami.ru"),
-        TunnelDnsPreset("Quad9 9.9.9.9", "9.9.9.9"),
-        TunnelDnsPreset("Яндекс 77.88.8.8", "77.88.8.8")
-    )
+    val presets: List<TunnelDnsPreset> get() = DnsCatalog.presets
 
     fun preset(name: String?): TunnelDnsPreset? = presets.firstOrNull { it.name == name }
 }
@@ -71,7 +63,7 @@ data class DnsCheckResult(
 
 object TunnelDnsCheck {
     private const val TAG = "NetFixDnsCheck"
-    val targets = listOf(
+    private val baseTargets = listOf(
         DnsCheckTarget("YouTube", listOf("www.youtube.com", "i.ytimg.com")),
         DnsCheckTarget("Instagram", listOf("www.instagram.com", "i.instagram.com")),
         DnsCheckTarget("ChatGPT", listOf("chatgpt.com/cdn-cgi/trace", "cdn.oaistatic.com")),
@@ -81,7 +73,28 @@ object TunnelDnsCheck {
         DnsCheckTarget("X (Twitter)", listOf("x.com", "abs.twimg.com"))
     )
 
-    private val allHosts = targets.flatMap { it.hosts }
+    private val honestTargets = baseTargets.map { target ->
+        when (target.label) {
+            "ChatGPT" -> target.copy(hosts = target.hosts + listOf("android.chat.openai.com/cdn-cgi/trace", "api.openai.com/v1/models"))
+            "Gemini" -> target.copy(hosts = target.hosts + "robinfrontend-pa.googleapis.com")
+            else -> target
+        }
+    }
+
+    @Volatile private var honestAi = false
+
+    val targets: List<DnsCheckTarget> get() = if (honestAi) honestTargets else baseTargets
+
+    fun unconfirmed(target: DnsCheckTarget): Boolean = honestAi && target.label == "Gemini"
+
+    private val geminiHosts = setOf("gemini.google.com", "robinfrontend-pa.googleapis.com")
+
+    private val allHosts: List<String> get() = targets.flatMap { it.hosts }
+
+    private fun verdictFor(host: String, address: String, port: Int?): HostVerdict {
+        if (honestAi && host in geminiHosts && GoogleAddresses.isGoogleFrontEnd(address)) return HostVerdict.RegionBlocked
+        return HelpHostCheck.checkResolved(host, address, port)
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val oneAtATime = Mutex()
 
@@ -102,6 +115,7 @@ object TunnelDnsCheck {
     fun hasResults(network: String): Boolean = results.keys.any { it.startsWith("$network|") }
 
     fun load(context: Context) {
+        honestAi = CompatibilityManager.honestAiCheckEnabled(context.applicationContext.getPreferences())
         if (loaded) return
         loaded = true
         val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(RESULTS_KEY, null) ?: return
@@ -278,7 +292,7 @@ object TunnelDnsCheck {
             allHosts.map { host ->
                 async(Dispatchers.IO) {
                     val resolved = if (host == allHosts.first()) first.first else resolveLikeTunnel(host, ordered, port, encrypted)?.first
-                    host to (resolved?.let { HelpHostCheck.checkResolved(host, it, port) } ?: HostVerdict.Blocked)
+                    host to (resolved?.let { verdictFor(host, it, port) } ?: HostVerdict.Blocked)
                 }
             }.awaitAll().toMap()
         }

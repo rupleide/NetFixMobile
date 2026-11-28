@@ -1,5 +1,8 @@
 <resources>
     <string name="app_name">NetFix Mobile</string>
+    <string name="share_strategy_target">Способ в NetFix</string>
+    <string name="accessibility_autostart_label">NetFix: быстрый автозапуск</string>
+    <string name="accessibility_autostart_description">Запускает NetFix сразу после включения устройства. NetFix не читает экран и не нажимает за вас, служба нужна только для раннего запуска.</string>
     <string name="vpn_channel_name">VPN</string>
     <string name="proxy_channel_name">Прокси</string>
     <string name="notification_title">NetFix</string>

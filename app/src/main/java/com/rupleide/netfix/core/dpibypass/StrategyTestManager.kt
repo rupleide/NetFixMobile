@@ -63,6 +63,20 @@ object StrategyTestManager {
     var bestStrategyResult by mutableStateOf<String?>(null)
         private set
 
+    var scanVideoChecked by mutableStateOf(0)
+        private set
+
+    var scanVideoLoaded by mutableStateOf(0)
+        private set
+
+    val scanVideoNowhere: Boolean get() = scanVideoChecked > 0 && scanVideoLoaded == 0
+
+    private var scanVideoOk: Set<String> = emptySet()
+    private var scanVideoKind: NetworkKind? = null
+
+    private fun videoFirstSet(context: Context, kind: NetworkKind): Set<String> =
+        if (kind == scanVideoKind && CompatibilityManager.scanVideoFirstEnabled(context.getPreferences())) scanVideoOk else emptySet()
+
     var appliedStrategy by mutableStateOf<String?>(null)
 
     val totalStrategiesCount: Int
@@ -631,8 +645,10 @@ object StrategyTestManager {
                     } else {
                         ranked
                     }
+                    val videoOk = videoFirstSet(appContext, kind)
                     val sorted = merged.sortedWith(
-                        compareByDescending<RankedConfig> { it.totalOk }
+                        compareByDescending<RankedConfig> { it.youtubeOk > 0 && StrategyTester.normalizeStrategy(it.strategy) in videoOk }
+                            .thenByDescending { it.totalOk }
                             .thenBy { if (it.averageMs < 0) Long.MAX_VALUE else it.averageMs }
                     )
                     verifyResults[kind] = sorted
@@ -693,6 +709,7 @@ object StrategyTestManager {
 
     fun init(context: Context) {
         startRecordingStrategiesPerNetwork(context)
+        if (isTesting || isVerifying) return
         loadLastScanNetwork(context)
         loadVerifyResults(context)
         loadCustomizations(context)
@@ -798,6 +815,10 @@ object StrategyTestManager {
                 isTesting = true
                 hasConnectionError = false
                 bestStrategyResult = null
+                scanVideoChecked = 0
+                scanVideoLoaded = 0
+                scanVideoOk = emptySet()
+                scanVideoKind = null
                 testResults.clear()
                 currentTestIndex = 0
                 currentProgress = "Готовимся к тестированию..."
@@ -847,6 +868,11 @@ object StrategyTestManager {
                 }
 
                 Log.i("StrategyTestManager", "Автоподбор завершен. Лучшая стратегия: \"$best\"")
+                scanVideoChecked = tester.finalistVideo.size
+                scanVideoLoaded = tester.finalistVideo.count { it.value }
+                scanVideoOk = tester.finalistVideo.filterValues { it }.keys.map { StrategyTester.normalizeStrategy(it) }.toSet()
+                scanVideoKind = context.currentNetworkKind()
+                if (scanVideoChecked > 0) Log.i("StrategyTestManager", "Видео загрузилось у $scanVideoLoaded из $scanVideoChecked финалистов")
 
                 if (best != null) {
                     val formattedBest = StrategyTester.normalizeStrategy(best)
@@ -999,7 +1025,9 @@ object StrategyTestManager {
     }
 
     fun addCustomStrategy(context: Context, command: String, name: String?, notes: String?): AddCustomStrategyResult {
-        val trimmedCommand = StrategyTester.collapseFakeSniDomains(sanitizePastedByeDpiCommand(command))
+        val shared = if (command.contains(StrategyShare.MARKER)) StrategyShare.extract(command) else null
+        val effectiveName = name?.takeIf { it.isNotBlank() } ?: shared?.name
+        val trimmedCommand = StrategyTester.collapseFakeSniDomains(sanitizePastedByeDpiCommand(shared?.command ?: command))
         if (!isValidStrategyCommand(trimmedCommand)) return AddCustomStrategyResult.Invalid
 
         val normalizedNewCommand = StrategyTester.normalizeStrategy(trimmedCommand)
@@ -1014,7 +1042,7 @@ object StrategyTestManager {
         if (trimmedCommand !in customStrategies) {
             customStrategies.add(trimmedCommand)
         }
-        renameStrategy(context, trimmedCommand, name)
+        renameStrategy(context, trimmedCommand, effectiveName)
         updateNotes(context, trimmedCommand, notes)
         if (testResults.none { it.second == trimmedCommand }) {
             testResults.add(0, Triple(0, trimmedCommand, CUSTOM_STRATEGY_STATUS))
@@ -1123,7 +1151,11 @@ object StrategyTestManager {
         val index = StrategyTester.defaultStrategies.indexOfFirst {
             StrategyTester.normalizeStrategy(it) == clean
         }
-        return if (index >= 0) "Способ ${index + 1}" else "Кастомный способ"
+        if (index >= 0) return "Способ ${index + 1}"
+        val communityIndex = StrategyTester.COMMUNITY_STRATEGIES.indexOfFirst {
+            StrategyTester.normalizeStrategy(it) == clean
+        }
+        return if (communityIndex >= 0) "От пользователей ${communityIndex + 1}" else "Кастомный способ"
     }
 
     fun getActiveStrategyName(context: Context? = null): String {
@@ -1254,6 +1286,8 @@ object StrategyTestManager {
         StrategyTester.KEY_SCAN_CHECK_DISCORD,
         "wants_youtube_bypass",
         "telegram_proxy_enabled_by_user",
+        "ui_show_youtube",
+        "ui_show_telegram",
         "tg_proxy_wakelock_enabled"
     )
 
@@ -1282,7 +1316,20 @@ object StrategyTestManager {
                 is String -> editor.putString(key, value)
             }
         }
-        editor.remove("selected_apps_installed_count").apply()
+        editor.remove("selected_apps_installed_count").commit()
+        normalizeModeChoice(prefs, settings)
+    }
+
+    fun normalizeModeChoice(prefs: android.content.SharedPreferences, imported: org.json.JSONObject) {
+        val youtube = imported.optBoolean("ui_show_youtube", imported.optBoolean("wants_youtube_bypass", prefs.getBoolean("wants_youtube_bypass", true)))
+        val telegram = imported.optBoolean("ui_show_telegram", imported.optBoolean("telegram_proxy_enabled_by_user", prefs.getBoolean("telegram_proxy_enabled_by_user", true)))
+        val bothOff = !youtube && !telegram
+        prefs.edit()
+            .putBoolean("wants_youtube_bypass", youtube || bothOff)
+            .putBoolean("telegram_proxy_enabled_by_user", telegram || bothOff)
+            .putBoolean("ui_show_youtube", youtube || bothOff)
+            .putBoolean("ui_show_telegram", telegram || bothOff)
+            .apply()
     }
 
     private fun importScanResults(context: Context, root: org.json.JSONObject): Int {

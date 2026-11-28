@@ -6,6 +6,7 @@ import com.rupleide.netfix.core.dpibypass.ServiceManager
 import com.rupleide.netfix.core.dpibypass.StrategyTestManager
 import com.rupleide.netfix.core.dpibypass.StrategyTester
 import com.rupleide.netfix.core.dpibypass.StreamChunkProbe
+import com.rupleide.netfix.core.dpibypass.StreamProbeResult
 import com.rupleide.netfix.core.dpibypass.appListMode
 import com.rupleide.netfix.core.dpibypass.currentNetworkKind
 import com.rupleide.netfix.core.dpibypass.getPreferences
@@ -28,7 +29,8 @@ data class HelpScore(
     val text: String,
     val short: String = "",
     val caption: String = "",
-    val partial: Boolean = false
+    val partial: Boolean = false,
+    val needsPlaybackCheck: Boolean = false
 )
 
 object HelpMeasure {
@@ -43,6 +45,25 @@ object HelpMeasure {
         kbps >= GOOD_VIDEO_KBPS -> "этого хватает для 1080p"
         kbps >= HD_VIDEO_KBPS -> "этого хватает только для 720p"
         else -> "этого мало даже для 720p"
+    }
+
+    internal fun withYoutubeVideo(sites: HelpScore, video: StreamProbeResult?): HelpScore {
+        val sitesText = if (sites.success) "Сайты YouTube: ${sites.short}" else sites.text
+        val videoText = when {
+            video == null || video.failure?.startsWith("player:") == true -> "Видео проверить не удалось"
+            video.loaded && video.viaFallback -> "Фрагмент загрузился с запасного видеосервера"
+            video.loaded -> "Фрагмент видео загрузился"
+            video.bytes > 0 -> "Загрузка видео началась и остановилась"
+            else -> "Видеосервер не отдал данные"
+        }
+        val fallbackText = video?.fallbackBytes?.let { ". Запасной видеосервер: $it байт" }.orEmpty()
+        val videoLoaded = video?.loaded == true
+        return sites.copy(
+            success = sites.success && videoLoaded,
+            text = "$sitesText. $videoText$fallbackText",
+            partial = sites.partial || (sites.success && !videoLoaded),
+            needsPlaybackCheck = !videoLoaded
+        )
     }
 
     fun kindFor(symptom: HelpSymptom, facts: HelpFacts?): HelpMeasureKind = when (symptom) {
@@ -123,7 +144,12 @@ object HelpMeasure {
             HelpMeasureKind.YoutubeHosts -> {
                 val hosts = StrategyTester.YOUTUBE_PROBE_HOSTS +
                     if (symptom == HelpSymptom.Tv && facts?.smartTubeInstalled == true) StrategyTester.SMARTTUBE_HOSTS else emptyList()
-                hostsScore(app, "YouTube", hosts, viaNetFix = true, failuresAlwaysSeen = youtubeFailuresInBestScan(app))
+                val score = hostsScore(app, "YouTube", hosts, viaNetFix = true, failuresAlwaysSeen = youtubeFailuresInBestScan(app))
+                if (symptom == HelpSymptom.YoutubeDown && score != null) {
+                    withYoutubeVideo(score, videoSpeedCurrent(app))
+                } else {
+                    score
+                }
             }
             HelpMeasureKind.DiscordHosts -> hostsScore(app, "Discord", discordHosts(app), viaNetFix = true)
             HelpMeasureKind.AppHosts -> {
@@ -172,14 +198,19 @@ object HelpMeasure {
 
     suspend fun videoSpeedCurrent(context: Context): com.rupleide.netfix.core.dpibypass.StreamProbeResult? =
         HelpProbes.onCurrentPath(context, null) { port ->
-            StreamChunkProbe.probe(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)), VIDEO_TIMEOUT_MS, {}, {}, secureFallback(context))
+            StreamChunkProbe.probe(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)), VIDEO_TIMEOUT_MS, {}, {}, secureFallback(context), playerApiFallback(context))
         }
 
     suspend fun videoSpeed(context: Context, strategy: String): com.rupleide.netfix.core.dpibypass.StreamProbeResult? = withContext(Dispatchers.IO) {
         StrategyTester(context.applicationContext).withStrategyPort(strategy, null) { port ->
-            StreamChunkProbe.probe(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)), VIDEO_TIMEOUT_MS, {}, {}, secureFallback(context))
+            StreamChunkProbe.probe(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)), VIDEO_TIMEOUT_MS, {}, {}, secureFallback(context), playerApiFallback(context))
         }
     }
+
+    private fun playerApiFallback(context: Context): Boolean =
+        com.rupleide.netfix.core.compat.CompatibilityManager.playerApiFallbackEnabled(
+            context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
+        )
 
     private fun secureFallback(context: Context): Boolean =
         com.rupleide.netfix.core.compat.CompatibilityManager.scanSecureResolveEnabled(

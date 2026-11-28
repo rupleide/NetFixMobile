@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -172,7 +173,9 @@ fun InfoTab(
         val request = com.rupleide.netfix.data.helpOpenRequestGlobal ?: return@LaunchedEffect
         com.rupleide.netfix.data.helpOpenRequestGlobal = null
         val requested = com.rupleide.netfix.core.help.HelpSymptom.entries.firstOrNull { it.name == request }
-        if (requested != null) {
+        if (request == com.rupleide.netfix.core.help.HelpSession.RESTART_SCAN_REQUEST) {
+            com.rupleide.netfix.core.help.HelpSession.resumeScanAfterFullExit(context)
+        } else if (requested != null) {
             com.rupleide.netfix.core.help.HelpSession.resumeVerify(requested)
             if (com.rupleide.netfix.core.help.HelpSession.symptom != requested) {
                 com.rupleide.netfix.core.help.HelpSession.choose(context, requested)
@@ -268,6 +271,16 @@ fun InfoTab(
     val isChecking = updateStatus == "Проверка..."
     val isError = !isDownloading && updateStatus?.startsWith("Ошибка") == true
     val hasUpdate = updateInfo != null && !isDownloading && !isError
+    var updateApkReady by remember { mutableStateOf(false) }
+    val updateLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(updateInfo, isDownloading, updateLifecycleOwner) {
+        updateLifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            val info = updateInfo
+            updateApkReady = info != null && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                UpdateManager.isApkReady(context, UpdateManager.UPDATE_FILE, info.downloadUrl)
+            }
+        }
+    }
 
     val checkForUpdates: () -> Unit = {
         scope.launch {
@@ -293,7 +306,7 @@ fun InfoTab(
                 UpdateManager.downloadAndInstallApk(
                     context = context.applicationContext,
                     downloadUrl = info.downloadUrl,
-                    fileName = "update.apk",
+                    fileName = UpdateManager.UPDATE_FILE,
                     onProgress = { progress -> com.rupleide.netfix.data.updateProgressGlobal = progress },
                     onError = { error ->
                         com.rupleide.netfix.data.updateStatusGlobal = "Ошибка: $error"
@@ -438,6 +451,7 @@ fun InfoTab(
                         NfSlotText("Связываемся с GitHub", Nf.Text)
                     }
                     isError -> NfSlotText(updateStatus?.removePrefix("Ошибка:")?.trim().orEmpty().ifBlank { "Нет соединения с GitHub" }, Nf.RedText)
+                    hasUpdate && updateApkReady -> NfSlotText("Файл скачан · осталось установить", Nf.TextSub)
                     hasUpdate -> NfSlotText("Установлена $currentVersion · можно обновить сейчас", Nf.TextSub)
                     else -> NfSlotText("Можно проверить вручную", Nf.TextSub)
                 }
@@ -448,6 +462,7 @@ fun InfoTab(
                         isDownloading -> "Скачивание: ${(updateProgress * 100).toInt()}%"
                         isChecking -> "Проверяем…"
                         isError -> "Повторить"
+                        hasUpdate && updateApkReady -> "Установить $displayVersion"
                         hasUpdate -> "Скачать и установить $displayVersion"
                         else -> "Проверить обновления"
                     },

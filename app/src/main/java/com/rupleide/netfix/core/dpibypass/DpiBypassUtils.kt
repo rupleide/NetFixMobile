@@ -14,7 +14,9 @@ import com.rupleide.netfix.R
 import com.rupleide.netfix.MainActivity
 import com.rupleide.netfix.core.tgproxy.TgProxyService
 import com.rupleide.netfix.data.Mode
+import com.rupleide.netfix.core.compat.CompatibilityManager
 import com.rupleide.netfix.data.PAUSE_ACTION
+import com.rupleide.netfix.data.RECONNECT_ACTION
 import com.rupleide.netfix.data.RESUME_ACTION
 import com.rupleide.netfix.data.STOP_ACTION
 
@@ -215,16 +217,19 @@ const val AI_APPS_REMOVED_KEY: String = "ai_apps_user_removed"
 
 fun SharedPreferences.selectedAppsWithDefaults(): Set<String> = withAiApps(storedOrDefaultApps())
 
+val downloaderBypassApps: Set<String> = setOf("com.deniscerri.ytdl")
+
 fun SharedPreferences.rememberAiAppChoice(packageName: String, selected: Boolean) {
-    if (packageName !in aiBypassApps) return
+    if (packageName !in aiBypassApps && packageName !in downloaderBypassApps) return
     val removed = getStringSet(AI_APPS_REMOVED_KEY, emptySet()).orEmpty().toMutableSet()
     val changed = if (selected) removed.remove(packageName) else removed.add(packageName)
     if (changed) edit().putStringSet(AI_APPS_REMOVED_KEY, removed).apply()
 }
 
 fun SharedPreferences.aiAppsToAdd(): Set<String> {
-    if (!com.rupleide.netfix.core.compat.CompatibilityManager.aiAppsInBypassEnabled(this)) return emptySet()
-    return aiBypassApps - getStringSet(AI_APPS_REMOVED_KEY, emptySet()).orEmpty()
+    val ai = if (com.rupleide.netfix.core.compat.CompatibilityManager.aiAppsInBypassEnabled(this)) aiBypassApps else emptySet()
+    val downloaders = if (com.rupleide.netfix.core.compat.CompatibilityManager.ytdlnisInBypassEnabled(this)) downloaderBypassApps else emptySet()
+    return ai + downloaders - getStringSet(AI_APPS_REMOVED_KEY, emptySet()).orEmpty()
 }
 
 private fun SharedPreferences.storedOrDefaultApps(): Set<String> {
@@ -347,9 +352,17 @@ fun createNetFixNotification(context: Context, vpnActive: Boolean = true): Notif
             context, 1, pauseIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        builder.addAction(R.drawable.ic_pause, "Приостановить", pausePendingIntent)
+        builder.addAction(R.drawable.ic_pause, "Пауза", pausePendingIntent)
     }
-    builder.addAction(R.drawable.ic_power, "Выключить", createStopAllPendingIntent(context))
+    if (vpnActive && !ServiceManager.rootMode(context) && CompatibilityManager.reconnectButtonEnabled(prefs)) {
+        val reconnectIntent = Intent(context, ByeDpiVpnService::class.java).apply { action = RECONNECT_ACTION }
+        val reconnectPendingIntent = PendingIntent.getForegroundService(
+            context, 5, reconnectIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        builder.addAction(R.drawable.ic_refresh, "Заново", reconnectPendingIntent)
+    }
+    builder.addAction(R.drawable.ic_power, "Стоп", createStopAllPendingIntent(context))
     return builder.build()
 }
 
@@ -400,8 +413,8 @@ fun createConnectionNotification(
                 PendingIntent.FLAG_IMMUTABLE,
             )
         )
-        .addAction(R.drawable.ic_pause, "Приостановить", pausePendingIntent)
-        .addAction(R.drawable.ic_power, "Выключить", stopPendingIntent)
+        .addAction(R.drawable.ic_pause, "Пауза", pausePendingIntent)
+        .addAction(R.drawable.ic_power, "Стоп", stopPendingIntent)
         .build()
 }
 
@@ -436,7 +449,7 @@ fun createPauseNotification(
                 PendingIntent.FLAG_IMMUTABLE,
             )
         )
-        .addAction(R.drawable.ic_play, "Возобновить", resumePendingIntent)
-        .addAction(R.drawable.ic_power, "Выключить", stopPendingIntent)
+        .addAction(R.drawable.ic_play, "Дальше", resumePendingIntent)
+        .addAction(R.drawable.ic_power, "Стоп", stopPendingIntent)
         .build()
 }

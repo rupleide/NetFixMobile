@@ -129,12 +129,15 @@ fun TgProxyTab(
     var cfPinned by remember { mutableStateOf(TgProxyController.pinnedCfDomain(context)) }
     var showCfServers by remember { mutableStateOf(false) }
     var latency by remember { mutableStateOf<Int?>(null) }
+    var staleProxySuspected by remember { mutableStateOf(false) }
+    var staleProxyDismissed by remember { mutableStateOf(false) }
     val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     val dcAddressesFeature = remember {
         com.rupleide.netfix.core.compat.CompatibilityManager.tgProxyDefaultDcEnabled(
             context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
         )
     }
+    var reconnecting by remember { mutableStateOf(false) }
     var dcAddressesBusy by remember { mutableStateOf(false) }
     var dcAddressesStatus by remember { mutableStateOf(dcAddressesLine(context, null)) }
 
@@ -164,10 +167,23 @@ fun TgProxyTab(
     LaunchedEffect(port, lifecycleOwner) {
         val currentPort = port.toIntOrNull() ?: TgProxyController.DEFAULT_PORT
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val badSamples = ArrayDeque<Long>()
             while (true) {
                 latency = withContext(Dispatchers.IO) {
                     TgProxyController.measureLatency(TgProxyController.DEFAULT_BIND_IP, currentPort)
                 }
+                val bad = if (TgProxyController.isRunning) {
+                    withContext(Dispatchers.IO) {
+                        com.rupleide.netfix.core.tgproxy.StaleProxyDetector.counter(runCatching { com.rupleide.netfix.core.tgproxy.NativeProxy.getStats() }.getOrNull(), "bad")
+                    }
+                } else null
+                if (bad == null) {
+                    badSamples.clear()
+                } else {
+                    badSamples.addLast(bad)
+                    while (badSamples.size > com.rupleide.netfix.core.tgproxy.StaleProxyDetector.WINDOW_SAMPLES) badSamples.removeFirst()
+                }
+                staleProxySuspected = com.rupleide.netfix.core.tgproxy.StaleProxyDetector.suspected(badSamples.toList())
                 delay(5000)
             }
         }
@@ -290,9 +306,44 @@ fun TgProxyTab(
         )
     }
 
+    val staleProxyContent: @Composable () -> Unit = {
+        if (staleProxySuspected && !staleProxyDismissed && isWorking) {
+            com.rupleide.netfix.ui.components.StaleProxyCard(
+                onOpenTelegram = { openInTelegram() },
+                onDismiss = { staleProxyDismissed = true }
+            )
+        }
+    }
+
     val sectionsContent: @Composable ColumnScope.() -> Unit = {
         NfSection(title = "Подключение", modifier = Modifier.nfEnter(2), cardPadding = 16.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                com.rupleide.netfix.ui.components.NfRow(
+                    title = "Переподключить прокси",
+                    newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TG_RECONNECT_107,
+                    subtitle = if (isWorking) "Если Telegram завис на «Подключении»" else "Доступно, когда прокси работает",
+                    icon = Icons.Default.Refresh,
+                    enabled = isWorking && !reconnecting,
+                    onClick = {
+                        if (reconnecting) return@NfRow
+                        reconnecting = true
+                        com.rupleide.netfix.core.debug.AppDebugManager.log("Прокси Telegram: переподключение по кнопке")
+                        TgProxyController.reconnectFresh(context) { ok ->
+                            mainHandler.post {
+                                reconnecting = false
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "Прокси переподключён" else "Не получилось переподключить",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    },
+                    trailing = { com.rupleide.netfix.ui.components.NfValueTrailing(if (reconnecting) "…" else "Заново") }
+                )
+
+                NfDivider()
+
                 NfFieldBlock(
                     label = "Порт подключения",
                     isError = portError,
@@ -487,6 +538,7 @@ fun TgProxyTab(
             NfDivider()
             NfSwitchRow(
                 title = "Приоритет Cloudflare",
+                newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TG_FAILOVER,
                 subtitle = "Приоритетное использование CDN адресов",
                 checked = cfPriority,
                 onCheckedChange = { checked ->
@@ -543,6 +595,7 @@ fun TgProxyTab(
                 rightTitle = "Настройки",
                 left = {
                     statusCardContent()
+                    staleProxyContent()
                     Text(
                         text = "Порт, ключ и Cloudflare настраиваются справа. Изменения применяются сразу.",
                         color = Nf.TextSub,
@@ -567,6 +620,7 @@ fun TgProxyTab(
         ) {
             NfScreenTitle("Прокси Telegram", Modifier.nfEnter(0))
             statusCardContent()
+            staleProxyContent()
             sectionsContent()
         }
         }

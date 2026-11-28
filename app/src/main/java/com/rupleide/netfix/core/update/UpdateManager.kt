@@ -1,17 +1,18 @@
 package com.rupleide.netfix.core.update
 
 import com.rupleide.netfix.core.dpibypass.launchIntentWithLeanback
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
-import androidx.core.content.FileProvider
+import android.os.Environment
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -20,6 +21,8 @@ object UpdateManager {
     private const val NETFIX_REPO = "rupleide/NetFixMobile"
     private const val SMART_TUBE_REPO = "yuliskov/SmartTube"
     private const val SMART_TUBE_FALLBACK_URL = "https://github.com/yuliskov/SmartTube/releases/download/31.94/SmartTube_stable_31.94_universal.apk"
+    private const val NODPITUBE_REPO = "commensal/NoDpiTube"
+    private const val NODPITUBE_FALLBACK_URL = "https://github.com/commensal/NoDpiTube/releases/download/v32.80/NoDpiTube-v32.80-universal.apk"
     private const val BROWSER_USER_AGENT = "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
 
     class UpdateInfo(
@@ -47,6 +50,7 @@ object UpdateManager {
                 if (isNewerVersion(currentVersion, release.tag)) {
                     UpdateInfo(release.tag, release.apkUrl, release.description)
                 } else {
+                    forgetDownload(context, UPDATE_FILE)
                     null
                 }
             } catch (e: Exception) {
@@ -166,90 +170,320 @@ object UpdateManager {
         }
     }
 
+    suspend fun getNoDpiTubeLatestUrl(): String {
+        return withContext(Dispatchers.IO) {
+            val isUniversalApk: (String) -> Boolean = { it.contains("NoDpiTube") && it.endsWith("-universal.apk") }
+            val release = fetchLatestReleaseViaWeb(NODPITUBE_REPO, isUniversalApk)
+                ?: fetchLatestReleaseViaApi(NODPITUBE_REPO, isUniversalApk)
+            release?.apkUrl ?: NODPITUBE_FALLBACK_URL
+        }
+    }
+
+    private const val APK_MIME = "application/vnd.android.package-archive"
+    private const val DOWNLOAD_ID_PREFIX = "apk_download_id_"
+    private const val DOWNLOAD_URL_PREFIX = "apk_download_url_"
+    private const val DOWNLOAD_NAME_PREFIX = "apk_download_name_"
+    const val UPDATE_FILE = "update.apk"
+
+    val backgroundScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
+    private val downloadLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+    private const val STALL_TIMEOUT_MS = 45_000L
+
+    private fun stallText(state: DownloadState): String = when (state.reason) {
+        DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "Нет сети. Загрузка продолжится сама, когда сеть появится"
+        DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "Загрузка ждёт Wi-Fi. Подключитесь к Wi-Fi или попробуйте снова"
+        DownloadManager.PAUSED_WAITING_TO_RETRY -> "Связь оборвалась, загрузчик повторит сам. Нажмите кнопку ещё раз позже"
+        else -> "Загрузка зависла. Проверьте интернет и нажмите кнопку ещё раз"
+    }
+
+    private fun openInBrowser(context: Context, url: String): Boolean = runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.isSuccess
+
+    fun downloadLaterInBackground(context: Context, appName: String, fileName: String, latestUrl: suspend () -> String) {
+        val app = context.applicationContext
+        backgroundScope.launch {
+            val url = runCatching { latestUrl() }.getOrNull() ?: return@launch
+            runCatching {
+                downloadAndInstallApk(app, url, fileName, onProgress = {}, onError = {}, openWhenDone = false)
+            }
+            val ready = withContext(Dispatchers.IO) { runCatching { isApkReady(app, fileName, url) }.getOrDefault(false) }
+            if (ready) {
+                com.rupleide.netfix.data.appBannerGlobal = com.rupleide.netfix.data.AppBanner(
+                    "$appName скачан",
+                    "Установите его кнопкой $appName на главном экране NetFix",
+                    8000L
+                )
+            }
+        }
+    }
+
     suspend fun downloadAndInstallApk(
         context: Context,
         downloadUrl: String,
         fileName: String,
         onProgress: (Float) -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        openWhenDone: Boolean = true
     ) {
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences(app.packageName + "_preferences", Context.MODE_PRIVATE)
+        val shownName = apkNameFromUrl(downloadUrl) ?: ("NetFix-" + fileName)
         withContext(Dispatchers.IO) {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    if (!context.packageManager.canRequestPackageInstalls()) {
-                        withContext(Dispatchers.Main) {
-                            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                                data = Uri.parse("package:${context.packageName}")
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
-                        }
-                        onError("Permission required")
-                        return@withContext
+                val manager = app.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                if (manager == null) {
+                    withContext(Dispatchers.Main) {
+                        onError("Загрузчик Android недоступен")
+                        openInBrowser(app, downloadUrl)
+                    }
+                    return@withContext
+                }
+                val lock = downloadLocks.getOrPut(fileName) { kotlinx.coroutines.sync.Mutex() }
+                val previousId = prefs.getLong(DOWNLOAD_ID_PREFIX + fileName, -1L)
+                val previous = if (prefs.getString(DOWNLOAD_URL_PREFIX + fileName, null) == downloadUrl) {
+                    queryDownload(manager, previousId)
+                } else null
+                if (previous?.status == DownloadManager.STATUS_SUCCESSFUL && fileStillThere(manager, previousId)) {
+                    withContext(Dispatchers.Main) {
+                        onProgress(1f)
+                        if (openWhenDone) openDownloadsToInstall(app, previous.localName ?: shownName, downloadUrl, alreadyDownloaded = true)
+                    }
+                    return@withContext
+                }
+                val id = lock.withLock {
+                    val current = if (prefs.getString(DOWNLOAD_URL_PREFIX + fileName, null) == downloadUrl) {
+                        prefs.getLong(DOWNLOAD_ID_PREFIX + fileName, -1L).takeIf { queryDownload(manager, it)?.status in ACTIVE_STATUSES }
+                    } else null
+                    current ?: run {
+                    val previousId = prefs.getLong(DOWNLOAD_ID_PREFIX + fileName, -1L)
+                    if (previousId >= 0) runCatching { manager.remove(previousId) }
+                    prefs.getString(DOWNLOAD_NAME_PREFIX + fileName, null)?.let { deleteOwnCopies(app, it) }
+                    deleteOwnCopies(app, "NetFix-" + fileName)
+                    deleteOwnCopies(app, shownName)
+                    val request = DownloadManager.Request(Uri.parse(downloadUrl))
+                        .setTitle(shownName)
+                        .setDescription(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Нажмите, чтобы установить" else "Установите через файловый менеджер")
+                        .setMimeType(APK_MIME)
+                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, shownName)
+                    } else {
+                        request.setDestinationInExternalFilesDir(app, Environment.DIRECTORY_DOWNLOADS, shownName)
+                    }
+                    manager.enqueue(request).also {
+                        prefs.edit()
+                            .putLong(DOWNLOAD_ID_PREFIX + fileName, it)
+                            .putString(DOWNLOAD_URL_PREFIX + fileName, downloadUrl)
+                            .putString(DOWNLOAD_NAME_PREFIX + fileName, shownName)
+                            .commit()
+                    }
                     }
                 }
-
-                val connection = URL(downloadUrl).openConnection() as HttpURLConnection
-                connection.connectTimeout = 10000
-                connection.readTimeout = 10000
-                connection.instanceFollowRedirects = false
-                connection.connect()
-
-                val responseCode = connection.responseCode
-                if (responseCode == 302 || responseCode == 301) {
-                    val redirectUrl = connection.getHeaderField("Location")
-                    downloadAndInstallApk(context, redirectUrl, fileName, onProgress, onError)
+                if (id < 0) {
+                    withContext(Dispatchers.Main) {
+                        onError("Загрузчик Android не принял файл")
+                        openInBrowser(app, downloadUrl)
+                    }
                     return@withContext
                 }
 
-                val fileLength = connection.contentLength
-                val cacheFile = File(context.externalCacheDir ?: context.cacheDir, fileName)
-                if (cacheFile.exists()) {
-                    cacheFile.delete()
-                }
-
-                connection.inputStream.use { input ->
-                    FileOutputStream(cacheFile).use { output ->
-                        val data = ByteArray(8192)
-                        var total = 0L
-                        var count: Int
-                        var lastPercent = -1
-                        while (input.read(data).also { count = it } != -1) {
-                            total += count
-                            output.write(data, 0, count)
-                            if (fileLength > 0) {
-                                val percent = ((total * 100) / fileLength).toInt()
-                                if (percent > lastPercent) {
-                                    lastPercent = percent
-                                    withContext(Dispatchers.Main) {
-                                        onProgress(total.toFloat() / fileLength.toFloat())
-                                    }
+                var lastDone = -1L
+                var stalledSince = System.currentTimeMillis()
+                while (true) {
+                    delay(200)
+                    val state = queryDownload(manager, id)
+                    if (state == null) {
+                        withContext(Dispatchers.Main) { onError("Загрузка отменена. Попробуйте снова") }
+                        return@withContext
+                    }
+                    if (state.total > 0) {
+                        val progress = state.done.toFloat() / state.total.toFloat()
+                        withContext(Dispatchers.Main) { onProgress(progress) }
+                    }
+                    if (state.done != lastDone) {
+                        lastDone = state.done
+                        stalledSince = System.currentTimeMillis()
+                    } else if (state.status != DownloadManager.STATUS_SUCCESSFUL &&
+                        System.currentTimeMillis() - stalledSince > STALL_TIMEOUT_MS
+                    ) {
+                        withContext(Dispatchers.Main) { onError(stallText(state)) }
+                        return@withContext
+                    }
+                    when (state.status) {
+                        DownloadManager.STATUS_SUCCESSFUL -> {
+                            withContext(Dispatchers.Main) { onProgress(1f) }
+                            if (openWhenDone) {
+                                delay(500)
+                                withContext(Dispatchers.Main) {
+                                    openDownloadsToInstall(app, state.localName ?: shownName, downloadUrl, alreadyDownloaded = false)
                                 }
                             }
+                            return@withContext
+                        }
+                        DownloadManager.STATUS_FAILED -> {
+                            withContext(Dispatchers.Main) { onError(failureText(state.reason)) }
+                            return@withContext
                         }
                     }
                 }
-
-                withContext(Dispatchers.Main) {
-                    installApk(context, cacheFile)
-                }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    onError(e.message ?: "Download failed")
+                    onError(e.message ?: "Не удалось скачать")
                 }
             }
         }
     }
 
-    private fun installApk(context: Context, file: File) {
-        val authority = "${context.packageName}.fileprovider"
-        val uri = FileProvider.getUriForFile(context, authority, file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private class DownloadState(val status: Int, val done: Long, val total: Long, val reason: Int, val localName: String?)
+
+    private fun deleteOwnCopies(context: Context, shownName: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val base = shownName.removeSuffix(".apk")
+        val resolver = context.contentResolver
+        val collection = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        runCatching {
+            resolver.query(
+                collection,
+                arrayOf(android.provider.MediaStore.MediaColumns._ID, android.provider.MediaStore.MediaColumns.DISPLAY_NAME),
+                "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+                arrayOf("$base%.apk"),
+                null
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(1) ?: continue
+                    if (name != shownName && !Regex(Regex.escape(base) + "-\\d+\\.apk").matches(name)) continue
+                    val uri = android.content.ContentUris.withAppendedId(collection, cursor.getLong(0))
+                    runCatching { resolver.delete(uri, null, null) }
+                }
+            }
         }
-        context.startActivity(intent)
+    }
+
+    private val ACTIVE_STATUSES = setOf(DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PAUSED)
+
+    private val TV_FILE_MANAGERS = listOf(
+        "com.lonelycatgames.Xplore",
+        "com.cxinventor.file.explorer",
+        "com.mobisystems.fileman",
+        "com.marginsite.filemanager",
+        "com.mixplorer",
+        "com.mixplorer.silver",
+        "nextapp.fx",
+        "com.ghisler.android.TotalCommander",
+        "com.alphainventor.filemanager",
+        "pl.solidexplorer2",
+        "com.estrongs.android.pop",
+        "com.google.android.apps.nbu.files",
+        "com.xiaomi.mitv.mediaexplorer",
+        "com.droidlogic.FileBrower",
+        "com.droidlogic.FileBrowser"
+    )
+
+    private fun downloadFolderText(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "папке Download" else "папке Android/data/com.rupleide.netfix/files/Download"
+
+    private fun failureText(reason: Int): String = when (reason) {
+        DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Мало места на устройстве. Освободите место и попробуйте снова"
+        DownloadManager.ERROR_HTTP_DATA_ERROR, DownloadManager.ERROR_CANNOT_RESUME -> "Оборвалась связь. Попробуйте снова"
+        DownloadManager.ERROR_DEVICE_NOT_FOUND -> "Нет доступа к памяти устройства"
+        DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "Файл уже есть в загрузках. Удалите его и попробуйте снова"
+        else -> "Не удалось скачать (код $reason)"
+    }
+
+    private fun queryDownload(manager: DownloadManager, id: Long): DownloadState? {
+        if (id < 0) return null
+        return runCatching {
+            manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                DownloadState(
+                    status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
+                    done = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
+                    total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)),
+                    reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)),
+                    localName = cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
+                        ?.let { Uri.parse(it).lastPathSegment }
+                        ?.substringAfterLast('/')
+                        ?.takeIf { it.endsWith(".apk") }
+                )
+            }
+        }.getOrNull()
+    }
+
+    private fun fileStillThere(manager: DownloadManager, id: Long): Boolean =
+        runCatching { manager.openDownloadedFile(id).use { it.statSize > 0 } }.getOrDefault(false)
+
+    fun isApkReady(context: Context, fileName: String, downloadUrl: String): Boolean {
+        val prefs = context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
+        if (prefs.getString(DOWNLOAD_URL_PREFIX + fileName, null) != downloadUrl) return false
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val id = prefs.getLong(DOWNLOAD_ID_PREFIX + fileName, -1L)
+        return queryDownload(manager, id)?.status == DownloadManager.STATUS_SUCCESSFUL && fileStillThere(manager, id)
+    }
+
+    fun forgetDownload(context: Context, fileName: String) {
+        val prefs = context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
+        val id = prefs.getLong(DOWNLOAD_ID_PREFIX + fileName, -1L)
+        if (id < 0) return
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        runCatching { manager.remove(id) }
+        prefs.getString(DOWNLOAD_NAME_PREFIX + fileName, null)?.let { deleteOwnCopies(context, it) }
+        prefs.edit()
+            .remove(DOWNLOAD_ID_PREFIX + fileName)
+            .remove(DOWNLOAD_URL_PREFIX + fileName)
+            .remove(DOWNLOAD_NAME_PREFIX + fileName)
+            .apply()
+    }
+
+    private val apkNamePattern = Regex("[A-Za-z0-9._-]{1,100}\\.apk")
+
+    fun apkNameFromUrl(url: String): String? =
+        runCatching { Uri.decode(Uri.parse(url).lastPathSegment.orEmpty()) }.getOrNull()
+            ?.takeIf { apkNamePattern.matches(it) }
+
+    private class InstallRoute(val intent: Intent, val hint: String)
+
+    private suspend fun openDownloadsToInstall(context: Context, fileName: String, downloadUrl: String, alreadyDownloaded: Boolean) {
+        val pm = context.packageManager
+        val isTv = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+        val legacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+        val folder = downloadFolderText().removePrefix("папке ")
+        val routes = mutableListOf<InstallRoute>()
+        if (isTv || legacy) {
+            TV_FILE_MANAGERS.forEach { packageName ->
+                val launch = pm.launchIntentWithLeanback(packageName) ?: return@forEach
+                val name = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString() }.getOrNull() ?: "проводник"
+                routes += InstallRoute(launch, "Откроется $name. Зайдите в $folder и нажмите на $fileName")
+            }
+        }
+        if (legacy) {
+            val browser = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl))
+            if (browser.resolveActivity(pm) != null) {
+                routes += InstallRoute(browser, "Откроется браузер. Он скачает файл и предложит установить")
+            }
+        }
+        val downloads = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+        if (downloads.resolveActivity(pm) != null) {
+            routes += InstallRoute(downloads, "Нажмите на $fileName, чтобы установить")
+        }
+        val title = if (alreadyDownloaded) "Файл уже скачан" else "Файл скачан"
+        val manualText = "$fileName лежит в ${downloadFolderText()}. Откройте его файловым менеджером, чтобы установить"
+        if (routes.isEmpty()) {
+            com.rupleide.netfix.data.appBannerGlobal = com.rupleide.netfix.data.AppBanner(title, manualText, 15000L)
+            return
+        }
+        if (isTv) {
+            com.rupleide.netfix.data.appBannerGlobal = com.rupleide.netfix.data.AppBanner(title, routes.first().hint, 5000L)
+            delay(4000)
+        }
+        val opened = routes.firstOrNull { route ->
+            runCatching { context.startActivity(route.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+        }
+        if (opened != null) {
+            android.widget.Toast.makeText(context, opened.hint, android.widget.Toast.LENGTH_LONG).show()
+        } else {
+            com.rupleide.netfix.data.appBannerGlobal = com.rupleide.netfix.data.AppBanner(title, manualText, 15000L)
+        }
     }
 
     fun isAutoUpdateEnabled(context: Context): Boolean {
@@ -282,7 +516,7 @@ object UpdateManager {
         val intent = pm.launchIntentWithLeanback("org.smarttube.stable")
             ?: pm.launchIntentWithLeanback("org.smarttube.beta")
         if (intent != null) {
-            context.startActivity(intent)
+            try { context.startActivity(intent) } catch (_: Exception) {}
         }
     }
 }

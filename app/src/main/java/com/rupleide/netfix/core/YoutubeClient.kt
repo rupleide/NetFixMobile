@@ -16,7 +16,18 @@ object YoutubeClient {
     const val KEY = "youtube_client_package"
     const val OFFICIAL = "com.google.android.youtube"
 
+    const val NODPITUBE = "com.youtube.commensal"
+    const val NODPITUBE_URL = "https://github.com/commensal/NoDpiTube/releases/latest"
+    private val noDpiTubePackages = setOf(NODPITUBE, "$NODPITUBE.beta")
+
+    val noDpiTubeDownload = YoutubeClientDownload(
+        "NoDpiTube",
+        "SmartTube со своим обходом, если видео не идёт и через NetFix. Сделан для ТВ",
+        NODPITUBE_URL
+    )
+
     val downloads = listOf(
+        noDpiTubeDownload,
         YoutubeClientDownload("ReVanced", "YouTube без рекламы. Ставится через ReVanced Manager", "https://revanced.app/download"),
         YoutubeClientDownload("GmsCore", "Нужен ReVanced, чтобы войти в аккаунт Google", "https://github.com/ReVanced/GmsCore/releases/latest"),
         YoutubeClientDownload("NewPipe", "Лёгкий, без аккаунта и рекламы", "https://newpipe.net/#download"),
@@ -27,6 +38,8 @@ object YoutubeClient {
 
     private val knownClients = listOf(
         OFFICIAL,
+        NODPITUBE,
+        "$NODPITUBE.beta",
         "app.revanced.android.youtube",
         "app.rvx.android.youtube",
         "app.morphe.android.youtube",
@@ -50,7 +63,7 @@ object YoutubeClient {
         false
     }
 
-    private fun labelOf(context: Context, packageName: String): String = try {
+    private fun labelOf(context: Context, packageName: String): String = if (packageName in noDpiTubePackages) "NoDpiTube" else try {
         val info = context.packageManager.getApplicationInfo(packageName, 0)
         context.packageManager.getApplicationLabel(info).toString()
     } catch (_: Exception) {
@@ -79,7 +92,7 @@ object YoutubeClient {
     }
 
     fun includeInBypass(context: Context, packageName: String): Boolean {
-        if (packageName == OFFICIAL) return false
+        if (packageName == OFFICIAL || packageName in noDpiTubePackages) return false
         val prefs = context.getPreferences()
         if (prefs.appListMode() != AppListMode.SelectedAppsOnly) return false
         val selected = prefs.selectedAppsWithDefaults()
@@ -91,8 +104,13 @@ object YoutubeClient {
         return true
     }
 
-    fun chosenPackage(context: Context): String? =
-        context.getPreferences().getString(KEY, null)?.takeIf { it != OFFICIAL && installed(context, it) }
+    fun noDpiTubeInstalled(context: Context): Boolean = noDpiTubePackages.any { installed(context, it) }
+
+    fun chosenPackage(context: Context): String? {
+        val stored = context.getPreferences().getString(KEY, null)?.takeIf { it != OFFICIAL } ?: return null
+        if (installed(context, stored)) return stored
+        return if (stored in noDpiTubePackages) noDpiTubePackages.firstOrNull { installed(context, it) } else null
+    }
 
     fun choose(context: Context, packageName: String?) {
         val edit = context.getPreferences().edit()
@@ -100,7 +118,12 @@ object YoutubeClient {
         edit.apply()
     }
 
-    fun buttonLabel(context: Context): String = chosenPackage(context)?.let { labelOf(context, it) } ?: "YouTube"
+    fun noDpiTubeAwaitingInstall(context: Context): Boolean =
+        context.getPreferences().getString(KEY, null) == NODPITUBE && !noDpiTubeInstalled(context)
+
+    fun buttonLabel(context: Context): String =
+        chosenPackage(context)?.let { labelOf(context, it) }
+            ?: if (noDpiTubeAwaitingInstall(context)) "NoDpiTube" else "YouTube"
 
     fun launchIntent(context: Context, isTv: Boolean): Intent {
         val pm = context.packageManager

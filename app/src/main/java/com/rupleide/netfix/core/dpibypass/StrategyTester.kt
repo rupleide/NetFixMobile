@@ -47,6 +47,20 @@ class StrategyTester(private val context: Context) {
         private const val FULL_SITE_TIMEOUT_MS = 5_000
         private const val MAX_PARALLEL_SITE_CHECKS = 30
         private const val FINALIST_COUNT = 5
+        private const val VIDEO_FINALIST_COUNT = 2
+
+        fun isVideoServerStrategy(strategy: String): Boolean =
+            Regex("""-H\s+:\S*googlevideo\.com""").containsMatchIn(strategy)
+
+        fun pickFinalists(strategies: List<String>, quickPassedSites: IntArray, withVideoServers: Boolean): List<Int> {
+            val ranked = strategies.indices
+                .filter { quickPassedSites[it] > 0 }
+                .sortedByDescending { quickPassedSites[it] }
+            val top = ranked.take(FINALIST_COUNT)
+            if (!withVideoServers) return top
+            val video = ranked.filter { it !in top && isVideoServerStrategy(strategies[it]) }.take(VIDEO_FINALIST_COUNT)
+            return top + video
+        }
         private const val MAX_BODY_BYTES_WITHOUT_LENGTH = 1024L * 1024L
         private const val SCAN_PROXY_PORT = 1082
         const val FAILED_STATUS = "тайм-аут"
@@ -239,13 +253,19 @@ class StrategyTester(private val context: Context) {
             "-r5+s -s50+s -a1"
         )
 
+        val COMMUNITY_STRATEGIES = listOf(
+            "-Kt,h -o1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -a1 -At,r,s -Kt,h -s1 -q1 -d1+s -s25+s -f-1 -n google.com -r-5+se -a1",
+            "-H :googleapis.com -s1 -r1+s -An -H \":ggpht.com googlevideo.com youtube.com youtu.be ytimg.com\" -o1 -r-5+se"
+        )
+
         fun scanStrategies(prefs: android.content.SharedPreferences): List<String> {
             val base = if (CompatibilityManager.discordCombinedStrategyEnabled(prefs)) {
                 defaultStrategies
             } else {
                 defaultStrategies - DISCORD_COMBINED_STRATEGY
             }
-            return if (CompatibilityManager.youtubeVideoStrategiesEnabled(prefs)) YOUTUBE_VIDEO_STRATEGIES + base else base
+            val withCommunity = if (CompatibilityManager.communityStrategiesEnabled(prefs)) COMMUNITY_STRATEGIES + base else base
+            return if (CompatibilityManager.youtubeVideoStrategiesEnabled(prefs)) YOUTUBE_VIDEO_STRATEGIES + withCommunity else withCommunity
         }
 
         const val ECH_PROBE_HOST = "cloudflare-ech.com"
@@ -339,18 +359,21 @@ class StrategyTester(private val context: Context) {
         }
 
         val stoppedEarly = shouldStopQuickPhase()
+        val videoFinalists = CompatibilityManager.streamProbeEnabled(context.getPreferences()) &&
+            CompatibilityManager.scanVideoFinalistsEnabled(context.getPreferences())
         val finalistIndices = if (stoppedEarly) {
             emptyList()
         } else {
-            strategies.indices
-                .filter { quickPassedSites[it] > 0 }
-                .sortedByDescending { quickPassedSites[it] }
-                .take(FINALIST_COUNT)
+            pickFinalists(strategies, quickPassedSites, videoFinalists)
         }
 
         var bestStrategy: String? = null
         var bestScore = 0.0
+        var bestVideoLoaded = false
         val streamProbeOn = CompatibilityManager.streamProbeEnabled(context.getPreferences())
+        val videoFirst = streamProbeOn && CompatibilityManager.scanVideoFirstEnabled(context.getPreferences())
+        val videoByStrategy = linkedMapOf<String, Boolean>()
+        finalistVideo = videoByStrategy
         if (finalistIndices.isNotEmpty()) onFinalPhase(finalistIndices.size)
         for (index in finalistIndices) {
             if (!isActive || shouldStopQuickPhase()) break
@@ -367,9 +390,13 @@ class StrategyTester(private val context: Context) {
             val shownStatus = if (passedSites > 0) statusText else "${quickPassedSites[index]}/${quickSites.size}"
             onProgress(index, strategy, shownStatus, true)
             val score = if (streamProbeOn) StreamChunkProbe.score(passedSites, stream) else passedSites.toDouble()
-            if (passedSites > 0 && score > bestScore) {
+            val videoLoaded = stream?.loaded == true && passedSites * 3 >= testSites.size
+            if (streamProbeOn && passedSites > 0) videoByStrategy[strategy] = videoLoaded
+            val better = if (videoFirst && videoLoaded != bestVideoLoaded) videoLoaded else score > bestScore
+            if (passedSites > 0 && better) {
                 bestScore = score
                 bestStrategy = strategy
+                bestVideoLoaded = videoLoaded
             }
         }
 
@@ -471,6 +498,23 @@ class StrategyTester(private val context: Context) {
         }
     }
 
+    data class DeepMeasure(val sites: Int, val total: Int, val stream: StreamProbeResult?)
+
+    suspend fun measureDeep(strategy: String, full: Boolean): DeepMeasure = withContext(Dispatchers.IO) {
+        val includeEch = includeEchHost()
+        val includeDiscord = includeDiscordHosts()
+        val sites = if (full) {
+            testSitesFor(includeEch, includeDiscord, includeSmartTubeHosts())
+        } else {
+            quickSitesFor(includeEch, includeDiscord)
+        }
+        runWithStrategy(strategy, DeepMeasure(0, sites.size, null)) { port ->
+            val passed = countFullyReachableSites(sites, port, if (full) FULL_SITE_TIMEOUT_MS else QUICK_SITE_TIMEOUT_MS)
+            val stream = if (full && passed > 0) probeVideoStream(port) else null
+            DeepMeasure(passed, sites.size, stream)
+        }
+    }
+
     suspend fun <T> withStrategyPort(strategy: String, fallback: T, block: suspend (Int) -> T): T = withContext(Dispatchers.IO) {
         runWithStrategy(strategy, fallback, block)
     }
@@ -491,7 +535,8 @@ class StrategyTester(private val context: Context) {
             FULL_SITE_TIMEOUT_MS,
             register = { activeConnections.add(it) },
             unregister = { activeConnections.remove(it) },
-            secureResolveFallback = secureResolveFallback
+            secureResolveFallback = secureResolveFallback,
+            playerApiFallback = CompatibilityManager.playerApiFallbackEnabled(context.getPreferences())
         )
 
     private fun describeStream(stream: StreamProbeResult): String =
@@ -546,6 +591,9 @@ class StrategyTester(private val context: Context) {
 
     @Volatile
     private var diagnosticStrategy: String = ""
+
+    var finalistVideo: Map<String, Boolean> = emptyMap()
+        private set
 
     private fun reportCheckFailure(site: String, reason: ScanFailureReason, detail: String) {
         if (reason == ScanFailureReason.CHECK_ABORTED) return

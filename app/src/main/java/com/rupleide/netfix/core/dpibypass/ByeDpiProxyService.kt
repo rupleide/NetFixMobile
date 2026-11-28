@@ -158,8 +158,10 @@ class ByeDpiProxyService : LifecycleService() {
                 is ByeDpiProxyCmdPreferences -> preferences.args
                 is ByeDpiProxyUIPreferences -> preferences.uiargs
             }
-            val extraArgs = CloudflareUnfreeze.extraArgs(this@ByeDpiProxyService) + VideoFastFail.extraArgs(this@ByeDpiProxyService, strategyArgs)
-            val code = proxy.startProxyTakingOver(preferences, extraArgs = extraArgs)
+            val fastFailArgs = VideoFastFail.extraArgs(this@ByeDpiProxyService, strategyArgs)
+            val extraArgs = CloudflareUnfreeze.extraArgs(this@ByeDpiProxyService) + fastFailArgs +
+                VideoCascade.extraArgs(this@ByeDpiProxyService, strategyArgs, fastFailArgs)
+            val code = proxy.startProxyTakingOver(preferences, extraArgs = extraArgs, leadingArgs = VideoCascade.leadingArgs(this@ByeDpiProxyService))
 
             delay(500)
 

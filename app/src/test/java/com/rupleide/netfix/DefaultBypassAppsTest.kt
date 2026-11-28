@@ -58,6 +58,23 @@ class DefaultBypassAppsTest {
     }
 
     @Test
+    fun ytdlnisJoinsOnlyFromV107AndStaysRemoved() {
+        val ytdl = "com.deniscerri.ytdl"
+        val old = InMemoryPreferences()
+        com.rupleide.netfix.core.compat.CompatibilityManager.setBehaviorVersion(old, "1.0.6")
+        old.edit().putStringSet("selected_apps", mutableSetOf("com.google.android.youtube")).putInt("apps_defaults_version", 3).apply()
+        assertFalse(old.selectedAppsWithDefaults().contains(ytdl))
+
+        val prefs = InMemoryPreferences()
+        com.rupleide.netfix.core.compat.CompatibilityManager.adoptLatestForFreshInstall(prefs)
+        prefs.edit().putStringSet("selected_apps", mutableSetOf("com.google.android.youtube")).putInt("apps_defaults_version", 3).apply()
+        assertTrue(prefs.selectedAppsWithDefaults().contains(ytdl))
+        prefs.edit().putStringSet("selected_apps", mutableSetOf("com.google.android.youtube")).apply()
+        prefs.rememberAiAppChoice(ytdl, false)
+        assertFalse(prefs.selectedAppsWithDefaults().contains(ytdl))
+    }
+
+    @Test
     fun currentVersionListIsReturnedUntouched() {
         val prefs = InMemoryPreferences()
         val saved = mutableSetOf("com.google.android.youtube", "com.whatsapp")

@@ -71,7 +71,10 @@ object HelpActions {
         "compat_profile",
         CompatFeature.SystemTunnelDns.storageKey,
         CompatFeature.FreeProxyPort.storageKey,
-        CompatFeature.CloudflareUnfreeze.storageKey
+        CompatFeature.CloudflareUnfreeze.storageKey,
+        CompatFeature.SecureDns.storageKey,
+        CompatFeature.VideoNoQuic.storageKey,
+        com.rupleide.netfix.core.dpibypass.VideoNoQuic.KEY
     ) + CloudflareUnfreeze.KEY_RECORDS
 
     private val tgKeys = HelpSnapshot.TG_PROXY_KEYS + CompatibilityManager.KEY_BEHAVIOR_VERSION
@@ -598,6 +601,10 @@ object HelpActions {
                     .forEach { CompatibilityManager.setFeature(prefs, it, true) }
                 HelpApplyResult.Done
             }
+            HelpFix.VideoWithoutQuic -> {
+                com.rupleide.netfix.core.dpibypass.VideoNoQuic.setUserOn(prefs, true)
+                HelpApplyResult.Done
+            }
             HelpFix.TgCfFrontOff -> {
                 CompatibilityManager.setFeature(prefs, CompatFeature.TgProxyCfFront, false)
                 HelpApplyResult.Done
@@ -692,11 +699,14 @@ object HelpActions {
                 HelpApplyResult.Done
             }
             HelpFix.TgReconnect -> {
+                if (TgProxyController.isRunning) TgProxyController.reconnectFresh(app)
                 val proxyUp = ensureTgProxyRunning(app)
                 if (proxyUp == HelpApplyResult.Done) openTelegramProxy(app) else proxyUp
             }
             HelpFix.DisableOtherVpn -> open(app, Intent(Settings.ACTION_VPN_SETTINGS), Intent(Settings.ACTION_WIRELESS_SETTINGS))
-            HelpFix.DisablePrivateDns -> open(app, Intent(Settings.ACTION_WIRELESS_SETTINGS), Intent(Settings.ACTION_SETTINGS))
+            HelpFix.DisablePrivateDns ->
+                if (com.rupleide.netfix.core.PrivateDnsSettings.open(app)) HelpApplyResult.Done
+                else HelpApplyResult.Failed("Не получилось открыть настройки, найдите их вручную")
             HelpFix.ReconnectNetwork -> open(app, Intent(Settings.ACTION_WIFI_SETTINGS), Intent(Settings.ACTION_WIRELESS_SETTINGS))
             HelpFix.BatteryUnrestricted -> {
                 VendorAutoStartHelper.requestIgnoreBatteryOptimization(app)
@@ -711,7 +721,19 @@ object HelpActions {
                     .firstNotNullOfOrNull { app.packageManager.launchIntentWithLeanback(it) }
                 if (smartTubeLaunch != null) open(app, smartTubeLaunch) else HelpApplyResult.Failed("SmartTube не найден, откройте его вручную")
             }
-            HelpFix.AdviceVpn, HelpFix.AdviceSmartTube, HelpFix.AdviceVpnDetected, HelpFix.AdviceNoInternet -> HelpApplyResult.Done
+            HelpFix.TgBatterySaverOff -> {
+                CompatibilityManager.setFeature(prefs, CompatFeature.BatterySaver, false)
+                if (TgProxyController.isRunning) withContext(Dispatchers.IO) { com.rupleide.netfix.core.tgproxy.NativeProxy.setPowerSave(false) }
+                HelpApplyResult.Done
+            }
+            HelpFix.InstallNoDpiTube -> {
+                val url = withContext(Dispatchers.IO) { com.rupleide.netfix.core.update.UpdateManager.getNoDpiTubeLatestUrl() }
+                var error: String? = null
+                com.rupleide.netfix.core.update.UpdateManager.downloadAndInstallApk(app, url, "nodpitube.apk", onProgress = {}, onError = { error = it })
+                if (error == null) HelpApplyResult.Done
+                else open(app, Intent(Intent.ACTION_VIEW, Uri.parse(com.rupleide.netfix.core.YoutubeClient.NODPITUBE_URL)))
+            }
+            HelpFix.RestartNetFix, HelpFix.FrozenAfterNetworkLoss, HelpFix.AdviceVpn, HelpFix.AdviceSmartTube, HelpFix.AdviceVpnDetected, HelpFix.AdviceNoInternet -> HelpApplyResult.Done
         }
     }
 }

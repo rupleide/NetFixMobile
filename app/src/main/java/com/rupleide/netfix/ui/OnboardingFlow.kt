@@ -1461,7 +1461,7 @@ private fun WelcomeStep(onNavigate: (OnboardingStep) -> Unit) {
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     Box(modifier = Modifier.nfEnter(2).onbReveal(stage >= 1, 2)) {
-                        OnbDescription("Telegram, YouTube и Discord снова грузятся быстро и без сбоев.")
+                        OnbDescription("Telegram и YouTube снова грузятся быстро и без сбоев.")
                     }
                     Spacer(modifier = Modifier.height(20.dp))
                     OnbBenefitCarousel(
@@ -1714,18 +1714,36 @@ private fun YoutubeBypassStep(
         illustration = { OnbIllustration(OnbIcons.Play) },
         title = if (isSmartTv) "Разблокировать YouTube?" else "Починить YouTube и Discord?",
         description = if (isSmartTv) {
-            "YouTube в России заблокирован. Рекомендуем SmartTube, бесплатный плеер без рекламы с поддержкой обхода, NetFix установит его сам."
+            "YouTube в России заблокирован. NetFix включит обход для YouTube. Если видео не пойдёт, NetFix сам предложит SmartTube, а потом NoDpiTube."
         } else {
             "Без этого видео может не грузиться или зависать."
         }
     ) {
         if (isSmartTv) {
             TvYoutubeCardButton(
-                title = "SmartTube (Рекомендуется)",
-                subtitle = "Простой и удобный аналог YouTube для ТВ без рекламы. NetFix автоматически скачает, установит и настроит его для плавной работы.",
+                title = "YouTube",
+                subtitle = "Официальное приложение. Если не запустится или видео не пойдёт, NetFix предложит SmartTube.",
                 enabled = ready,
                 modifier = Modifier.focusRequester(focusRequester),
                 onClick = {
+                    TvClientLadder.reset(prefsOf(context))
+                    prefsOf(context).edit()
+                        .putString("work_mode", "VPN")
+                        .putString("youtube_mode", "official")
+                        .putBoolean("is_smart_tv", true)
+                        .putBoolean("wants_youtube_bypass", true)
+                        .apply()
+                    com.rupleide.netfix.core.YoutubeClient.choose(context, null)
+                    onSetYoutubeBypass(true)
+                    continueToScan()
+                }
+            )
+            TvYoutubeCardButton(
+                title = "SmartTube",
+                subtitle = "Простой и удобный аналог YouTube для ТВ без рекламы. NetFix скачает его, а установить нужно будет одним нажатием.",
+                enabled = ready,
+                onClick = {
+                    TvClientLadder.reset(prefsOf(context))
                     prefsOf(context).edit()
                         .putString("work_mode", "Proxy")
                         .putString("youtube_mode", "smarttube")
@@ -1733,35 +1751,31 @@ private fun YoutubeBypassStep(
                         .putBoolean("is_smart_tv", true)
                         .putBoolean("wants_youtube_bypass", true)
                         .apply()
+                    com.rupleide.netfix.core.YoutubeClient.choose(context, null)
                     onSetYoutubeBypass(true)
-                    scope.launch {
-                        try {
-                            val url = com.rupleide.netfix.core.update.UpdateManager.getSmartTubeLatestUrl()
-                            com.rupleide.netfix.core.update.UpdateManager.downloadAndInstallApk(
-                                context = context,
-                                downloadUrl = url,
-                                fileName = "smarttube.apk",
-                                onProgress = {},
-                                onError = {}
-                            )
-                        } catch (_: Exception) {
-                        }
+                    com.rupleide.netfix.core.update.UpdateManager.downloadLaterInBackground(context, "SmartTube", "smarttube.apk") {
+                        com.rupleide.netfix.core.update.UpdateManager.getSmartTubeLatestUrl()
                     }
                     continueToScan()
                 }
             )
             TvYoutubeCardButton(
-                title = "Официальный YouTube",
-                subtitle = "Скорее всего, не запустится или будет постоянно вылетать в фоне из-за нехватки оперативной памяти ТВ.",
+                title = "NoDpiTube",
+                subtitle = "Тот же SmartTube со своим обходом блокировок. Выбирайте, если видео не идёт и через NetFix. NetFix скачает его, а установить нужно будет одним нажатием.",
                 enabled = ready,
                 onClick = {
+                    TvClientLadder.reset(prefsOf(context))
                     prefsOf(context).edit()
                         .putString("work_mode", "VPN")
                         .putString("youtube_mode", "official")
                         .putBoolean("is_smart_tv", true)
                         .putBoolean("wants_youtube_bypass", true)
                         .apply()
+                    com.rupleide.netfix.core.YoutubeClient.choose(context, com.rupleide.netfix.core.YoutubeClient.NODPITUBE)
                     onSetYoutubeBypass(true)
+                    com.rupleide.netfix.core.update.UpdateManager.downloadLaterInBackground(context, "NoDpiTube", "nodpitube.apk") {
+                        com.rupleide.netfix.core.update.UpdateManager.getNoDpiTubeLatestUrl()
+                    }
                     continueToScan()
                 }
             )
@@ -2048,12 +2062,13 @@ private fun StrategyTestingRunningStep(
                 transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) },
                 label = "scanDescription"
             ) { value ->
+                val targets = scanTargetsLabel()
                 OnbDescription(
                     when (value) {
                         ScanPhase.Start -> "Соберём список способов для вашей сети."
                         ScanPhase.Search -> "Пробуем способы по очереди и меряем скорость."
                         ScanPhase.Refine -> "Перепроверяем самые быстрые, чтобы выбрать точно."
-                        ScanPhase.Verify -> "Смотрим, как лучшие способы открывают YouTube и Discord."
+                        ScanPhase.Verify -> "Смотрим, как лучшие способы открывают $targets."
                         ScanPhase.Stop -> "Включаем самый быстрый из найденных."
                     }
                 )
@@ -2409,7 +2424,8 @@ private fun StrategyTestingResultStep(onNavigate: (OnboardingStep) -> Unit) {
             val strategy = StrategyTestManager.appliedStrategy ?: bestSuccess!!.second
             val status = appliedResultStatus() ?: bestSuccess!!.third
             val statusMatch = passedSitesRegex.find(status.trim())
-            val partial = resultIsPartial(context)
+            val noVideo = StrategyTestManager.scanVideoNowhere
+            val partial = resultIsPartial(context) || noVideo
             val sub = verifiedLine(context, strategy) ?: when {
                 statusMatch != null -> "Открыто ${statusMatch.groupValues[1]} из ${statusMatch.groupValues[2]}"
                 status.contains("мс") -> status.trim()
@@ -2419,8 +2435,14 @@ private fun StrategyTestingResultStep(onNavigate: (OnboardingStep) -> Unit) {
                 illustration = {
                     if (partial) OnbIllustration(OnbIcons.ShieldAlert, OnbMood.Warn) else OnbIllustration(OnbIcons.Check, OnbMood.Success)
                 },
-                title = if (partial) "Работает не полностью" else "Способ найден",
-                description = if (partial) {
+                title = when {
+                    noVideo -> "Сайты открываются, видео нет"
+                    partial -> "Работает не полностью"
+                    else -> "Способ найден"
+                },
+                description = if (noVideo) {
+                    "Лента YouTube откроется, но кусок видео не загрузился ни на одном способе. Проверьте ролик. Если не играет, откройте помощника, он предложит, что делать дальше."
+                } else if (partial) {
                     "Часть адресов не открылась. Проверить заново можно в настройках."
                 } else {
                     "Подобрали лучший для вашей сети. Сменить можно в настройках."
@@ -2552,7 +2574,7 @@ private fun SummaryStep(
                     ),
                     OnbRowData(
                         icon = OnbIcons.Play,
-                        title = "YouTube и Discord",
+                        title = scanTargetsLabel(),
                         sub = if (strategyName != null) "$strategyName, выбран автоматически" else "Обход выключен",
                         mark = if (youtubeOn) OnbMark.Ok else OnbMark.Off,
                         dimmed = !youtubeOn
@@ -2565,7 +2587,7 @@ private fun SummaryStep(
                 )
             )
             if (!youtubeOn) {
-                OnbNote("Включить пропущенное можно на вкладке «YouTube и Discord».")
+                OnbNote("Включить пропущенное можно на вкладке «${scanTargetsLabel()}».")
             }
         }
     ) {

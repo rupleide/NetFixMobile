@@ -20,8 +20,11 @@ interface ProxyLibrary : Library {
     fun ForgetCfFront()
     fun SetCfPlainFirst(enabled: Int)
     fun SetDirectFastFail(enabled: Int)
+    fun SetTgCfFirst(enabled: Int)
+    fun SetTgCfFailover(enabled: Int)
     fun GetSecretWithPrefix(): Pointer?
     fun GetStats(): Pointer?
+    fun TakeLogs(): Pointer?
     fun FreeString(p: Pointer)
 }
 
@@ -85,6 +88,20 @@ object NativeProxy {
         }
     }
 
+    fun setTgCfFirst(enabled: Boolean) {
+        try {
+            ProxyLibrary.INSTANCE.SetTgCfFirst(if (enabled) 1 else 0)
+        } catch (_: UnsatisfiedLinkError) {
+        }
+    }
+
+    fun setTgCfFailover(enabled: Boolean) {
+        try {
+            ProxyLibrary.INSTANCE.SetTgCfFailover(if (enabled) 1 else 0)
+        } catch (_: UnsatisfiedLinkError) {
+        }
+    }
+
     fun forgetCfFront() {
         try {
             ProxyLibrary.INSTANCE.ForgetCfFront()
@@ -102,6 +119,13 @@ object NativeProxy {
     fun getStats(): String? {
         val ptr = ProxyLibrary.INSTANCE.GetStats() ?: return null
         val res = ptr.getString(0)
+        ProxyLibrary.INSTANCE.FreeString(ptr)
+        return res
+    }
+
+    fun takeLogs(): String? {
+        val ptr = ProxyLibrary.INSTANCE.TakeLogs() ?: return null
+        val res = ptr.getString(0, "UTF-8")
         ProxyLibrary.INSTANCE.FreeString(ptr)
         return res
     }

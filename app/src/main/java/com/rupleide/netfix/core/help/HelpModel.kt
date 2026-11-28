@@ -54,7 +54,7 @@ enum class HelpFix(
     UseDiscordStrategy(HelpFixKind.Auto, "Включить лучший способ для Discord", "Выберу по проверке на этой сети способ, где Discord работает лучше всего. Если проверки ещё не было, сначала проверю способы, это пара минут.", changesStrategy = true),
     UseAnotherDiscordStrategy(HelpFixKind.Auto, "Попробовать ещё один способ для Discord", "Включу следующий по качеству способ для Discord.", changesStrategy = true),
     ResetSettings(HelpFixKind.Auto, "Сбросить настройки NetFix", "Если после обновления ничего не работает, обычно помогает сброс. Способы, результаты проверок и список приложений сохранятся, NetFix перезапустится и заново подберёт способ."),
-    AdviceVpnDetected(HelpFixKind.Advice, "{app} не работает с VPN", "{app} не идёт через NetFix, но отказывается работать, когда на телефоне включён любой VPN. Так делают многие банки и Госуслуги. Выключайте NetFix, пока пользуетесь {app}."),
+    AdviceVpnDetected(HelpFixKind.Advice, "{app} не работает с VPN", "{app} не идёт через NetFix, но отказывается работать, когда {onDevice} включён любой VPN. Так делают многие банки и Госуслуги. Выключайте NetFix, пока пользуетесь {app}."),
     AdviceNoInternet(HelpFixKind.Advice, "Нет интернета", "Интернета нет даже без NetFix. Проверьте Wi-Fi или мобильную сеть и запустите помощник снова."),
     EnableDiscordCheck(HelpFixKind.Auto, "Учитывать Discord при подборе", "Сейчас способ подбирается только под YouTube."),
     EnableStreamProbe(HelpFixKind.Auto, "Проверять скорость видео", "При подборе NetFix будет смотреть, как быстро грузится видео."),
@@ -67,17 +67,22 @@ enum class HelpFix(
     FreePortOn(HelpFixKind.Auto, "Обходить занятый порт", "Порт NetFix может быть занят другим приложением."),
     TgWatchdogOn(HelpFixKind.Auto, "Чинить зависший Telegram", "NetFix сам перезапустит прокси, если Telegram зависнет."),
     TgCfPriorityOff(HelpFixKind.Auto, "Выключить «Приоритет Cloudflare»", "На мобильной сети это часто помогает."),
-    TgStableOn(HelpFixKind.Auto, "Не усыплять прокси", "Телефон не будет усыплять прокси в фоне. Батарея будет садиться чуть быстрее."),
+    TgStableOn(HelpFixKind.Auto, "Не усыплять прокси", "{Device} не будет усыплять прокси в фоне. Батарея будет садиться чуть быстрее."),
     TgReconnect(HelpFixKind.Auto, "Заново подключить Telegram", "Откроется Telegram, там нажмите «Подключить»."),
-    RequestVpnPermission(HelpFixKind.Auto, "Дать разрешение NetFix", "Без разрешения NetFix не работает. Нажмите «ОК» в окне телефона."),
+    RequestVpnPermission(HelpFixKind.Auto, "Дать разрешение NetFix", "Без разрешения NetFix не работает. Нажмите «ОК» в окне {ofDevice}."),
     DisableOtherVpn(HelpFixKind.Manual, "Выключить другой VPN", "Работать может только один VPN. Выключите другой в открывшихся настройках."),
     ReconnectNetwork(HelpFixKind.Manual, "Переподключить сеть", "Сеть отдаёт неправильные адреса сайтов, поэтому ни один способ не работает. Выключите и включите Wi-Fi или перейдите на мобильную сеть. Если не поможет, включите частный DNS в Настройки, DNS, «Маршрутизация DNS»."),
     DisablePrivateDns(HelpFixKind.Manual, "Выключить «Частный DNS»", "Пока он включён, DNS в NetFix не работает. В настройках выберите «Отключено» или «Автоматически»."),
-    BatteryUnrestricted(HelpFixKind.Manual, "Не усыплять NetFix", "Телефон выключает NetFix в фоне. Нажмите «Разрешить»."),
+    BatteryUnrestricted(HelpFixKind.Manual, "Не усыплять NetFix", "{Device} выключает NetFix в фоне. Нажмите «Разрешить»."),
     VendorAutostart(HelpFixKind.Manual, "Разрешить работу в фоне", "Включите для NetFix автозапуск и работу в фоне."),
     NetworkAssistant(HelpFixKind.Manual, "Выключить «Сетевой ассистент»", "Он уводит трафик мимо NetFix. Выключите его в настройках Wi-Fi."),
     RestartYoutube(HelpFixKind.Manual, "Перезапустить YouTube", "Нажмите «Остановить», потом откройте YouTube заново."),
+    RestartNetFix(HelpFixKind.Manual, "Перезапустить NetFix", "Нажмите «Выйти» в разделе «Полное закрытие». Снова откройте NetFix, Помощник предложит повторить подбор."),
     SmartTubeConscrypt(HelpFixKind.Manual, "Включить Conscrypt в SmartTube", "Откроется SmartTube. Зайдите в Настройки, Общие, «Настройки сети» и включите «Включить Conscrypt». Потом закройте SmartTube, откройте снова и проверьте видео. Если станет хуже, выключите этот пункт обратно."),
+    TgBatterySaverOff(HelpFixKind.Auto, "Выключить «Экономию батареи»", "Когда экран выключен, прокси Telegram закрывает лишние соединения, и на некоторых устройствах из-за этого он отваливается. Выключу «Экономию батареи» во вкладке «Совместимость». Батарея будет садиться чуть быстрее."),
+    InstallNoDpiTube(HelpFixKind.Manual, "Поставить NoDpiTube", "Это SmartTube со своим обходом блокировок, NetFix ему не нужен. Он сделан для телевизора, на телефоне выглядит как на ТВ. Помогает, когда оператор обрывает видео YouTube. NetFix скачает и откроет установку. В NoDpiTube откройте настройки обхода и попробуйте режимы по очереди, начиная с третьего."),
+    VideoWithoutQuic(HelpFixKind.Auto, "Видео без QUIC", "YouTube часто грузит видео по QUIC, а на нём способы NetFix не работают. Переведу видео на обычное соединение, NetFix перезапустится. Закройте YouTube, откройте снова и проверьте ролик. Первый раз видео может начаться через полминуты, дальше быстрее. Если станет хуже, нажмите «Стало хуже», и я верну как было."),
+    FrozenAfterNetworkLoss(HelpFixKind.Manual, "Если всё зависло после пропажи сети", "Когда пропадает и Wi-Fi, и мобильный интернет, телефон замораживает NetFix. Сеть возвращается, а YouTube и другие приложения висят. Нажмите «Заново» в уведомлении NetFix или просто откройте NetFix. Чтобы такого не было, не выключайте мобильный интернет."),
     AdviceVpn(HelpFixKind.Advice, "Помощник не справился с этой проблемой", "Провайдер блокирует сильнее, чем NetFix сейчас умеет обходить. Напишите в поддержку, разберёмся вместе."),
     AdviceSmartTube(HelpFixKind.Advice, "Обновите SmartTube", "На старых Android он может не показывать видео. Обновите его на вкладке YouTube.")
 }
@@ -101,8 +106,11 @@ val HelpFix.role: HelpFixRole
 
 fun HelpFix.titleFor(appLabel: String?): String = title.replace("{app}", appLabel ?: "приложение")
 
-fun HelpFix.textFor(appLabel: String?): String =
+fun HelpFix.textFor(appLabel: String?, isTv: Boolean = false): String =
     whatChanges.replace("{app}", appLabel ?: "приложение")
+        .replace("{Device}", if (isTv) "Приставка" else "Телефон")
+        .replace("{onDevice}", if (isTv) "на приставке" else "на телефоне")
+        .replace("{ofDevice}", if (isTv) "приставки" else "телефона")
 
 enum class HelpAnswer(val label: String) {
     Worked("Заработало"),
@@ -129,6 +137,7 @@ data class HelpFacts(
     val tgProxyRunning: Boolean = true,
     val tgPortOpen: Boolean = true,
     val tgTrafficFlowing: Boolean? = null,
+    val tgStaleKey: Boolean = false,
     val tgPortMovedFrom: Int? = null,
     val tgCfPriority: Boolean = true,
     val tgStable: Boolean = false,
@@ -183,7 +192,11 @@ data class HelpFacts(
     val tgNewMethodsOff: Boolean = false,
     val tgCustomDc: Boolean = false,
     val tgCfFrontOn: Boolean = false,
-    val tgCfPlainOn: Boolean = false
+    val tgCfPlainOn: Boolean = false,
+    val tgBatterySaverOn: Boolean = false,
+    val noDpiTubeInstalled: Boolean = false,
+    val freezesWithoutNetwork: Boolean = false,
+    val videoNoQuicOffer: Boolean = false
 ) {
     val currentProbeAllFailed: Boolean get() = currentProbe != null && currentProbe.youtubeOk == 0 && currentProbe.discordOk == 0
     val currentProbeYoutubeWeak: Boolean get() = currentProbe != null && currentProbe.youtubeOk * 4 < currentProbe.youtubeTotal * 3

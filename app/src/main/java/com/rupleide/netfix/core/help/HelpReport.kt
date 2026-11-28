@@ -17,7 +17,7 @@ object HelpReport {
     const val SUPPORT_TELEGRAM = "sofirka_hanabi"
     const val SUPPORT_LINK = "https://t.me/$SUPPORT_TELEGRAM"
 
-    private val telegramPackages = listOf(
+    val telegramPackages = listOf(
         "org.telegram.messenger",
         "org.telegram.messenger.web",
         "org.telegram.messenger.beta",

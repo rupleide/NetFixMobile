@@ -13,7 +13,7 @@ enum class TunnelDnsMode(val storageValue: String) {
     }
 }
 
-enum class CompatFeature(val storageKey: String, val sinceVersion: String) {
+enum class CompatFeature(val storageKey: String, val sinceVersion: String, val onByDefault: Boolean = true) {
     AiAppsInBypass("compat_ai_apps_bypass", "1.0.5"),
     VideoFastFail("compat_video_fast_fail", "1.0.5"),
     YoutubeVideoStrategies("compat_youtube_video_strategies", "1.0.5"),
@@ -34,7 +34,27 @@ enum class CompatFeature(val storageKey: String, val sinceVersion: String) {
     TgProxyCfFront("compat_tg_proxy_cf_front", "1.0.6"),
     TgProxyDefaultDc("compat_tg_proxy_default_dc", "1.0.6"),
     TgProxyCfPlain("compat_tg_proxy_cf_plain", "1.0.6"),
-    ScanSecureResolve("compat_scan_secure_resolve", "1.0.6");
+    ScanSecureResolve("compat_scan_secure_resolve", "1.0.6"),
+    TgProxyCfFirst("compat_tg_proxy_cf_first", "1.0.7"),
+    TgProxyCfFailover("compat_tg_proxy_cf_failover", "1.0.7"),
+    TunnelDnsForAi("compat_tunnel_dns_for_ai", "1.0.7"),
+    VideoCascade("compat_video_cascade", "1.0.7"),
+    VideoDeadNodeFastFail("compat_video_dead_node", "1.0.7"),
+    VideoIpv6("compat_video_ipv6", "1.0.7"),
+    VideoByteSplit("compat_video_byte_split", "1.0.7"),
+    ReconnectButton("compat_reconnect_button", "1.0.7"),
+    AccessibilityAutostart("compat_accessibility_autostart", "1.0.7"),
+    ScanVideoFirst("compat_scan_video_first", "1.0.7"),
+    VideoDirectFallback("compat_video_direct_fallback", "1.0.7"),
+    VideoNoQuic("compat_video_no_quic", "1.0.7"),
+    PlayerApiFallback("compat_player_api_fallback", "1.0.7"),
+    DnsCatalogRemote("compat_dns_catalog_remote", "1.0.7", onByDefault = false),
+    DnsAddressRefresh("compat_dns_address_refresh", "1.0.7"),
+    ScanVideoFinalists("compat_scan_video_finalists", "1.0.7"),
+    HonestAiCheck("compat_honest_ai_check", "1.0.7"),
+    CommunityStrategies("compat_community_strategies", "1.0.7"),
+    YtdlnisInBypass("compat_ytdlnis_bypass", "1.0.7"),
+    NoDpiTubeOutsideVpn("compat_nodpitube_outside_vpn", "1.0.7");
 
     companion object {
         fun inVersion(version: String): List<CompatFeature> = entries.filter { it.sinceVersion == version }
@@ -109,11 +129,14 @@ object CompatibilityManager {
         if (prefs.contains(feature.storageKey)) {
             prefs.getBoolean(feature.storageKey, false)
         } else {
-            VersionOrder.compare(feature.sinceVersion, behaviorVersion(prefs)) <= 0
+            enabledByVersion(prefs, feature)
         }
 
-    private fun enabledByVersion(prefs: SharedPreferences, feature: CompatFeature): Boolean =
+    fun availableInBehavior(prefs: SharedPreferences, feature: CompatFeature): Boolean =
         VersionOrder.compare(feature.sinceVersion, behaviorVersion(prefs)) <= 0
+
+    private fun enabledByVersion(prefs: SharedPreferences, feature: CompatFeature): Boolean =
+        feature.onByDefault && availableInBehavior(prefs, feature)
 
     fun setFeature(prefs: SharedPreferences, feature: CompatFeature, enabled: Boolean) {
         pinBehaviorVersion(prefs)
@@ -147,6 +170,63 @@ object CompatibilityManager {
 
     fun tgProxyCfPlainEnabled(prefs: SharedPreferences): Boolean =
         featureEnabled(prefs, CompatFeature.TgProxyCfPlain)
+
+    fun tgProxyCfFirstEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.TgProxyCfFirst)
+
+    fun tgProxyCfFailoverEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.TgProxyCfFailover)
+
+    fun tunnelDnsForAiEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.TunnelDnsForAi)
+
+    fun videoCascadeEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.VideoCascade)
+
+    fun videoByteSplitEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.VideoByteSplit)
+
+    fun reconnectButtonEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.ReconnectButton)
+
+    fun accessibilityAutostartEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.AccessibilityAutostart)
+
+    fun scanVideoFirstEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.ScanVideoFirst)
+
+    fun videoDirectFallbackEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.VideoDirectFallback)
+
+    fun videoNoQuicEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.VideoNoQuic)
+
+    fun playerApiFallbackEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.PlayerApiFallback)
+
+    fun dnsCatalogRemoteEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.DnsCatalogRemote)
+
+    fun dnsAddressRefreshEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.DnsAddressRefresh)
+
+    fun scanVideoFinalistsEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.ScanVideoFinalists)
+
+    fun honestAiCheckEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.HonestAiCheck)
+
+    fun ytdlnisInBypassEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.YtdlnisInBypass)
+
+    fun communityStrategiesEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.CommunityStrategies)
+
+    fun videoDeadNodeFastFailEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.VideoDeadNodeFastFail)
+
+    fun videoIpv6Enabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.VideoIpv6)
 
     fun scanSecureResolveEnabled(prefs: SharedPreferences): Boolean =
         featureEnabled(prefs, CompatFeature.ScanSecureResolve)
@@ -187,8 +267,15 @@ object CompatibilityManager {
     const val GEMINI_PACKAGE = "com.google.android.apps.bard"
     const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
 
-    fun vpnAppsFor(prefs: SharedPreferences, selected: Set<String>): Set<String> =
-        if (GEMINI_PACKAGE in selected && featureEnabled(prefs, CompatFeature.GeminiWithGoogleApp)) selected + GOOGLE_APP_PACKAGE else selected
+    fun vpnAppsFor(prefs: SharedPreferences, selected: Set<String>): Set<String> {
+        val withGoogle = if (GEMINI_PACKAGE in selected && featureEnabled(prefs, CompatFeature.GeminiWithGoogleApp)) selected + GOOGLE_APP_PACKAGE else selected
+        return withGoogle - vpnExcludedApps(prefs)
+    }
+
+    fun vpnExcludedApps(prefs: SharedPreferences): Set<String> =
+        if (featureEnabled(prefs, CompatFeature.NoDpiTubeOutsideVpn)) NODPITUBE_PACKAGES else emptySet()
+
+    val NODPITUBE_PACKAGES = setOf("com.youtube.commensal", "com.youtube.commensal.beta")
 
     fun adoptLatestForFreshInstall(prefs: SharedPreferences) {
         if (prefs.contains(KEY_BEHAVIOR_VERSION) || prefs.contains(KEY_LEGACY_PROFILE)) return

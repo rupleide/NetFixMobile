@@ -34,6 +34,18 @@ class CompatibilityManagerTest {
     }
 
     @Test
+    fun dnsCatalogAutoUpdateIsOffUntilPersonTurnsItOn() {
+        val prefs = InMemoryPreferences()
+        CompatibilityManager.setBehaviorVersion(prefs, CompatibilityManager.latestVersion)
+        assertFalse(CompatibilityManager.dnsCatalogRemoteEnabled(prefs))
+        assertTrue(CompatibilityManager.availableInBehavior(prefs, CompatFeature.DnsCatalogRemote))
+        CompatibilityManager.setFeature(prefs, CompatFeature.DnsCatalogRemote, true)
+        assertTrue(CompatibilityManager.dnsCatalogRemoteEnabled(prefs))
+        CompatibilityManager.setFeature(prefs, CompatFeature.DnsCatalogRemote, false)
+        assertFalse(CompatibilityManager.dnsCatalogRemoteEnabled(prefs))
+    }
+
+    @Test
     fun updatedUserKeepsOldBehaviorUntilAnswering() {
         val prefs = updatedUser()
         assertEquals(CompatibilityManager.BASELINE_VERSION, CompatibilityManager.behaviorVersion(prefs))
@@ -63,7 +75,8 @@ class CompatibilityManagerTest {
         val prefs = updatedUser()
         CompatibilityManager.markPromptShown(prefs, 8)
         CompatibilityManager.enableEverythingNew(prefs)
-        assertTrue(CompatFeature.entries.all { CompatibilityManager.featureEnabled(prefs, it) })
+        assertTrue(CompatFeature.entries.filter { it.onByDefault }.all { CompatibilityManager.featureEnabled(prefs, it) })
+        assertTrue(CompatFeature.entries.filterNot { it.onByDefault }.none { CompatibilityManager.featureEnabled(prefs, it) })
         assertTrue(CompatibilityManager.isLatestBehavior(prefs))
         assertFalse(CompatibilityManager.shouldPromptAfterUpdate(prefs, 9))
     }
@@ -73,7 +86,8 @@ class CompatibilityManagerTest {
         val fresh = InMemoryPreferences()
         CompatibilityManager.adoptLatestForFreshInstall(fresh)
         assertEquals(CompatibilityManager.latestVersion, CompatibilityManager.behaviorVersion(fresh))
-        assertTrue(CompatFeature.entries.all { CompatibilityManager.featureEnabled(fresh, it) })
+        assertTrue(CompatFeature.entries.filter { it.onByDefault }.all { CompatibilityManager.featureEnabled(fresh, it) })
+        assertFalse(CompatibilityManager.dnsCatalogRemoteEnabled(fresh))
 
         val chosen = InMemoryPreferences()
         CompatibilityManager.setBehaviorVersion(chosen, "1.0.4")
@@ -111,8 +125,8 @@ class CompatibilityManagerTest {
 
     @Test
     fun behaviorChoicesStartFromBaseline() {
-        assertEquals(listOf("1.0.4", "1.0.5", "1.0.6"), CompatibilityManager.behaviorChoices)
-        assertEquals("1.0.6", CompatibilityManager.latestVersion)
+        assertEquals(listOf("1.0.4", "1.0.5", "1.0.6", "1.0.7"), CompatibilityManager.behaviorChoices)
+        assertEquals("1.0.7", CompatibilityManager.latestVersion)
     }
 
     @Test
@@ -208,9 +222,20 @@ class CompatibilityManagerTest {
 
     @Test
     fun featuresAreGroupedByVersion() {
-        assertEquals(listOf("1.0.5", "1.0.6"), CompatFeature.versions)
+        assertEquals(listOf("1.0.5", "1.0.6", "1.0.7"), CompatFeature.versions)
         val hotfix = listOf(CompatFeature.TgProxyCfFront, CompatFeature.TgProxyDefaultDc, CompatFeature.TgProxyCfPlain, CompatFeature.ScanSecureResolve)
-        assertEquals(CompatFeature.entries - hotfix.toSet(), CompatFeature.inVersion("1.0.5"))
+        val v107 = listOf(
+            CompatFeature.TgProxyCfFirst, CompatFeature.TgProxyCfFailover, CompatFeature.TunnelDnsForAi,
+            CompatFeature.VideoCascade, CompatFeature.VideoDeadNodeFastFail, CompatFeature.VideoIpv6,
+            CompatFeature.VideoByteSplit, CompatFeature.ReconnectButton,
+            CompatFeature.AccessibilityAutostart, CompatFeature.ScanVideoFirst,
+            CompatFeature.VideoDirectFallback, CompatFeature.VideoNoQuic,
+            CompatFeature.PlayerApiFallback, CompatFeature.DnsCatalogRemote, CompatFeature.DnsAddressRefresh,
+            CompatFeature.ScanVideoFinalists, CompatFeature.HonestAiCheck, CompatFeature.CommunityStrategies,
+            CompatFeature.YtdlnisInBypass, CompatFeature.NoDpiTubeOutsideVpn
+        )
+        assertEquals(CompatFeature.entries - hotfix.toSet() - v107.toSet(), CompatFeature.inVersion("1.0.5"))
         assertEquals(hotfix, CompatFeature.inVersion("1.0.6"))
+        assertEquals(v107, CompatFeature.inVersion("1.0.7"))
     }
 }

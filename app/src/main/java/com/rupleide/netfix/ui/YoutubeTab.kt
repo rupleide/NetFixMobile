@@ -216,7 +216,6 @@ fun YoutubeAdvancedTab(
     }
 
     fun saveIsSetupComplete(complete: Boolean) {
-        Log.e("NetFixDebug", "saveIsSetupComplete called with: $complete", Throwable())
         isSetupComplete = complete
         sharedPrefs.edit().putBoolean("wizard_is_setup_complete", complete).apply()
     }

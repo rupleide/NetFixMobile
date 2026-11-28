@@ -39,10 +39,128 @@ object WhatsNewIds {
     const val TG_DC_ADDRESSES = "tg_dc_addresses"
     const val HELP_TELEGRAM = "help_telegram"
     const val FIXES_106 = "fixes_106"
+    const val TG_NO_POPUP = "tg_no_popup"
+    const val TG_FAILOVER = "tg_failover"
+    const val TG_STALE_PROXY = "tg_stale_proxy"
+    const val CLEAN_UPDATE = "clean_update"
+    const val AI_DNS = "ai_dns"
+    const val FIXES_107 = "fixes_107"
+    const val VIDEO_107 = "video_107"
+    const val VIDEO_FALLBACK_107 = "video_fallback_107"
+    const val TV_REMOTE_107 = "tv_remote_107"
+    const val RECONNECT_107 = "reconnect_107"
+    const val PLAY_PROTECT_107 = "play_protect_107"
+    const val SHARE_107 = "share_strategy_107"
+    const val COMMUNITY_107 = "community_strategies_107"
+    const val TV_YOUTUBE_107 = "tv_youtube_107"
+    const val TG_RECONNECT_107 = "tg_reconnect_107"
 }
 
 object WhatsNew {
     val releases: List<WhatsNewRelease> = listOf(
+        WhatsNewRelease(
+            version = "1.0.7",
+            items = listOf(
+                WhatsNewItem(
+                    id = WhatsNewIds.PLAY_PROTECT_107,
+                    title = "Google Play Защита больше не блокирует NetFix",
+                    text = "Защита считала NetFix вредоносным из-за того, что он сам устанавливал APK. Теперь обновления, SmartTube и NoDpiTube скачиваются через загрузки Android, а установить файл нужно одним нажатием. NetFix помнит, что уже скачал, и не качает заново. На ТВ он откроет файловый менеджер и подскажет, где файл."
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.VIDEO_107,
+                    title = "Видео YouTube грузится стабильнее",
+                    text = "Для серверов видео NetFix теперь сам подбирает рабочий способ и запоминает его для каждого сервера. Если обычные способы не сработали, пробует ещё один, с очень мелкой нарезкой соединения, а потом подключиться без обработки. Подбор теперь ставит выше способ, на котором загрузилось видео, и честно говорит, если видео не пошло ни на одном. Если сервер закрыт, YouTube сразу переходит на запасной, а не ждёт.",
+                    target = WhatsNewTarget.YoutubeTab,
+                    openLabel = "Открыть вкладку YouTube"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.VIDEO_FALLBACK_107,
+                    title = "Если видео всё равно не идёт",
+                    text = "Помощник может включить «Видео без QUIC»: YouTube будет грузить видео через обычное соединение, где работают способы NetFix. Переключатель есть и в «Тонкой настройке». Ещё помощник и выбор клиента YouTube теперь предлагают NoDpiTube. Это SmartTube со своим обходом блокировок, NetFix скачает его сам. NoDpiTube идёт мимо NetFix, чтобы два обхода не мешали друг другу."
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.TV_YOUTUBE_107,
+                    title = "YouTube на ТВ подбирается сам",
+                    text = "На ТВ NetFix сначала предлагает обычный YouTube. Когда вы вернётесь из него, NetFix спросит, идёт ли видео. Если нет, предложит SmartTube, а потом NoDpiTube и скачает их сам. Если обычного YouTube на приставке нет, NetFix сразу предложит SmartTube."
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.COMMUNITY_107,
+                    title = "Способы от пользователей",
+                    text = "Подбор теперь пробует и способы, которые прислали пользователи в чате, если они лучше подходят вашей сети. Загрузчик видео YTDLnis сам добавляется в список NetFix.",
+                    target = WhatsNewTarget.YoutubeTab,
+                    openLabel = "Открыть способы"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.SHARE_107,
+                    title = "Поделиться способом",
+                    text = "Нашли способ, который у вас работает? В его карточке нажмите «Поделиться способом» и отправьте другу в Telegram. Друг нажмёт «Поделиться», выберет NetFix, и способ добавится. Можно и вставить сообщение целиком в поле своего способа.",
+                    target = WhatsNewTarget.YoutubeTab,
+                    openLabel = "Открыть способы"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.TV_REMOTE_107,
+                    title = "Удобнее с пультом",
+                    text = "Если на телевизоре стоит обычная версия NetFix, при управлении пультом теперь видно, какая кнопка выбрана. А на ТВ появился быстрый автозапуск: включите NetFix в «Специальных возможностях», и он подключится сразу после включения телевизора. Строка для этого есть в настройках под «Автозапуском». Меню слева можно закрепить, чтобы оно не пряталось: «Настройки», затем «Интерфейс». Стрелка вправо из меню сразу ведёт к содержимому экрана."
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.RECONNECT_107,
+                    title = "Кнопка «Заново»",
+                    text = "Она есть в уведомлении NetFix. Если после пропажи сети YouTube и другие приложения зависли, нажмите её, и обход подключится заново. Открывать NetFix не нужно."
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.TG_NO_POPUP,
+                    title = "Больше нет окна «некорректные настройки»",
+                    text = "Telegram иногда отключал прокси с этим окном, чаще всего при отправке фото и стикеров. Причина найдена по вашим журналам и устранена. Спасибо всем, кто присылал диагностику!",
+                    target = WhatsNewTarget.TelegramTab,
+                    openLabel = "Открыть вкладку Telegram"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.TG_FAILOVER,
+                    title = "Telegram не зависает, если сервер перестал отвечать",
+                    text = "Если сервер, через который работает прокси, замолчал, NetFix сам переключается на другой. А если у вас не работает Cloudflare, Telegram за пару секунд уходит на прямой путь, а не висит на «Подключении».",
+                    target = WhatsNewTarget.TelegramTab,
+                    openLabel = "Открыть вкладку Telegram"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.TG_RECONNECT_107,
+                    title = "Кнопка «Переподключить прокси»",
+                    text = "Если Telegram завис на «Подключении», во вкладке Telegram нажмите «Переподключить прокси». NetFix перезапустит прокси, забудет пути, которые не сработали, и подберёт их заново.",
+                    target = WhatsNewTarget.TelegramTab,
+                    openLabel = "Открыть вкладку Telegram"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.TG_STALE_PROXY,
+                    title = "Подсказка про старый прокси в Telegram",
+                    text = "Если в Telegram остался старый прокси NetFix, вкладка Telegram подскажет, как его убрать, а помощник «Telegram не подключается» сразу предложит подключить заново. После переустановки той же версии ключ прокси остаётся прежним.",
+                    target = WhatsNewTarget.TelegramTab,
+                    openLabel = "Открыть вкладку Telegram"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.CLEAN_UPDATE,
+                    title = "Обновление без переустановки",
+                    text = "Раньше после обновления иногда ничего не работало, пока не переустановишь NetFix. Теперь он сам убирает устаревшие данные, а ваши способы, список приложений и настройки остаются."
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.AI_DNS,
+                    title = "Ваш DNS для ChatGPT и Gemini",
+                    text = "Если вы выбрали DNS внутри NetFix, ChatGPT и Gemini теперь сначала спрашивают его. Проверка DNS честнее: ChatGPT отмечается рабочим, только если открываются адреса его приложения, а для Gemini видно, что проверить нужно в самом приложении.",
+                    target = WhatsNewTarget.SettingsDns,
+                    openLabel = "Открыть настройки DNS"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.FIXES_107,
+                    title = "Мелкие исправления",
+                    text = "Обход больше не выключается сам при смене сети. Если Android забрал у NetFix разрешение на VPN, NetFix попросит его снова, а не выключится молча. Исправлены импорт настроек и поворот экрана во время подбора. Telegram стабильнее работает с большими сообщениями. Кнопка «Частный DNS» на многих телефонах открывает сразу нужный экран. Помощник для Telegram в конце предлагает выключить «Экономию батареи». Список готовых DNS можно обновить кнопкой в разделе DNS, а если выбранный DNS сменил адрес, NetFix найдёт новый."
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.COMPAT,
+                    title = "Не заработало после обновления?",
+                    text = "Если в окне после обновления вы нажали «Пропустить», новое для Telegram выключено. Включите его: «Работа сети», затем «Всё новое».",
+                    target = WhatsNewTarget.SettingsCompat,
+                    openLabel = "Открыть «Работа сети»"
+                )
+            )
+        ),
         WhatsNewRelease(
             version = "1.0.6",
             items = listOf(
@@ -214,7 +332,11 @@ object WhatsNew {
         )
     )
 
-    fun settingRowFor(id: String): String = if (id == WhatsNewIds.ROOT) WhatsNewIds.TELEGRAM else id
+    fun settingRowFor(id: String): String = when (id) {
+        WhatsNewIds.ROOT -> WhatsNewIds.TELEGRAM
+        WhatsNewIds.AI_DNS -> WhatsNewIds.TUNNEL_DNS
+        else -> id
+    }
 
     fun releaseFor(versionName: String): WhatsNewRelease? = releases.firstOrNull { it.version == versionName }
 

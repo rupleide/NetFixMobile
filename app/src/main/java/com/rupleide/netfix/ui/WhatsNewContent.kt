@@ -116,6 +116,20 @@ private fun WhatsNewIcon(id: String) {
                 WhatsNewIds.TG_DC_ADDRESSES -> Icons.Default.Refresh
                 WhatsNewIds.HELP_TELEGRAM -> Icons.Default.QuestionMark
                 WhatsNewIds.FIXES_106 -> Icons.Default.Build
+                WhatsNewIds.TG_NO_POPUP -> Icons.AutoMirrored.Filled.Send
+                WhatsNewIds.TG_FAILOVER -> Icons.Default.Refresh
+                WhatsNewIds.TG_STALE_PROXY -> Icons.Default.QuestionMark
+                WhatsNewIds.CLEAN_UPDATE -> Icons.Default.AutoAwesome
+                WhatsNewIds.AI_DNS -> Icons.Default.Security
+                WhatsNewIds.FIXES_107 -> Icons.Default.Build
+                WhatsNewIds.VIDEO_107 -> Icons.Default.PlayCircle
+                WhatsNewIds.VIDEO_FALLBACK_107 -> Icons.Default.PlayCircle
+                WhatsNewIds.TV_REMOTE_107 -> Icons.Default.Tv
+                WhatsNewIds.RECONNECT_107 -> Icons.Default.Refresh
+                WhatsNewIds.PLAY_PROTECT_107 -> Icons.Default.Security
+                WhatsNewIds.COMMUNITY_107 -> Icons.Default.Speed
+                WhatsNewIds.SHARE_107 -> Icons.AutoMirrored.Filled.Send
+                WhatsNewIds.TV_YOUTUBE_107 -> Icons.Default.Tv
                 else -> Icons.Default.Home
             }
             Icon(icon, contentDescription = null, tint = Nf.Text, modifier = Modifier.size(20.dp))

@@ -2,6 +2,10 @@
 
 package com.rupleide.netfix.ui.components
 
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.Image
@@ -118,8 +122,9 @@ fun NfTvScaffold(
     BackHandler(enabled = railHasFocus && !sheetOpen) { focusManager.moveFocus(FocusDirection.Right) }
     val contentGroup = remember { FocusRequester() }
     val stripDim = if (com.rupleide.netfix.data.isTvFullScreenOverlayGlobal) 0f else com.rupleide.netfix.data.sheetScrimAlphaMax()
-    LaunchedEffect(railHasFocus, sheetOpen, imeOpen) {
-        if (railHasFocus) {
+    val railPinned = rememberTvRailPinned()
+    LaunchedEffect(railHasFocus, sheetOpen, imeOpen, railPinned) {
+        if (railHasFocus || railPinned) {
             railCollapsed = false
         } else if (!sheetOpen && !imeOpen) {
             delay(15_000)
@@ -206,6 +211,23 @@ fun NfTvScaffold(
     }
 }
 
+const val TV_RAIL_PINNED_KEY = "tv_rail_pinned"
+
+@Composable
+fun rememberTvRailPinned(): Boolean {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences(context.packageName + "_preferences", android.content.Context.MODE_PRIVATE) }
+    var pinned by remember { mutableStateOf(prefs.getBoolean(TV_RAIL_PINNED_KEY, false)) }
+    androidx.compose.runtime.DisposableEffect(prefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
+            if (key == TV_RAIL_PINNED_KEY) pinned = p.getBoolean(TV_RAIL_PINNED_KEY, false)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return pinned
+}
+
 @Composable
 fun NfTvRail(
     items: List<NfTvRailItem>,
@@ -238,6 +260,14 @@ fun NfTvRail(
             .background(Color(0xFF1E1E1E))
             .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(28.dp))
             .padding(horizontal = 6.dp, vertical = 8.dp)
+            .onPreviewKeyEvent { event ->
+                if (event.key == androidx.compose.ui.input.key.Key.DirectionRight) {
+                    if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) onEnterContent()
+                    true
+                } else {
+                    false
+                }
+            }
             .focusGroup(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(itemGap)

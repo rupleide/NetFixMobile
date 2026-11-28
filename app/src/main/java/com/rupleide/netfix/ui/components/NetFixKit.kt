@@ -209,10 +209,12 @@ fun NfButton(
         style == NfButtonStyle.Ghost -> Nf.TextSub
         else -> Nf.Text
     }
+    val keyFocusRing = if (LocalIsTv.current) Modifier else Modifier.nfTvFocus(corner = if (small) 10.dp else 12.dp, grow = 1f)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(if (small) 36.dp else 52.dp)
+            .then(keyFocusRing)
             .scale(scale)
             .clip(shape)
             .background(fillColor)
@@ -750,7 +752,8 @@ fun NfBottomSheet(
 
     BackHandler(onBack = onDismiss)
 
-    val tv = LocalIsTv.current
+    val keyNavigation = androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard
+    val tv = LocalIsTv.current || keyNavigation
     val sheetFocus = remember { FocusRequester() }
     LaunchedEffect(visible, tv) {
         if (tv && visible) {
@@ -899,16 +902,9 @@ fun NfBottomSheet(
                 .pointerInput(Unit) {
                     detectTapGestures(onTap = { })
                 }
-                .then(
-                    if (tv) {
-                        Modifier
-                            .focusRequester(sheetFocus)
-                            .focusProperties { exit = { FocusRequester.Cancel } }
-                            .focusGroup()
-                    } else {
-                        Modifier
-                    }
-                )
+                .focusRequester(sheetFocus)
+                .focusProperties { exit = { FocusRequester.Cancel } }
+                .focusGroup()
         ) {
             if (useTvLayout) {
                 Row(

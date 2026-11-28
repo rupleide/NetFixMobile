@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Help
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material3.Icon
@@ -470,6 +471,7 @@ private fun DnsDetail(
             label = target.label,
             hosts = target.hosts.joinToString(", ") { it.substringBefore('/') },
             verdict = targetVerdict,
+            unconfirmed = TunnelDnsCheck.unconfirmed(target),
             tv = tv,
             modifier = entry(minOf(index + 2, 4))
         )
@@ -479,10 +481,11 @@ private fun DnsDetail(
 }
 
 @Composable
-private fun TargetRow(label: String, hosts: String, verdict: HostVerdict?, tv: Boolean, modifier: Modifier) {
+private fun TargetRow(label: String, hosts: String, verdict: HostVerdict?, unconfirmed: Boolean, tv: Boolean, modifier: Modifier) {
     val shape = RoundedCornerShape(12.dp)
     val (icon, tint, note) = when (verdict) {
-        HostVerdict.Ok -> Triple(Icons.Default.Check, Nf.Green, "Открывается")
+        HostVerdict.Ok -> if (unconfirmed) Triple(Icons.Default.Help, Nf.Yellow, "Сервер отвечает, проверьте в приложении")
+            else Triple(Icons.Default.Check, Nf.Green, "Открывается")
         HostVerdict.RegionBlocked -> Triple(Icons.Default.Public, Nf.Yellow, "Не пускает из России")
         HostVerdict.Blocked -> Triple(Icons.Default.Close, Nf.RedText, "Не открывается")
         null -> Triple(null, Nf.TextOff, "")
@@ -506,7 +509,7 @@ private fun TargetRow(label: String, hosts: String, verdict: HostVerdict?, tv: B
                 color = if (note.isNotEmpty()) tint else Nf.TextSub,
                 fontWeight = FontWeight.Medium,
                 fontSize = 12.sp,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }

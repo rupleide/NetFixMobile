@@ -49,6 +49,8 @@ class ByeDpiVpnService : LifecycleVpnService() {
     private val mutex = Mutex()
     private var wakeLock = null as android.os.PowerManager.WakeLock?
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private var networkRestartJob: Job? = null
+    private var proxyFailures = 0
     private val isRunning: Boolean
         get() = status == ServiceStatus.Connected
 
@@ -61,6 +63,10 @@ class ByeDpiVpnService : LifecycleVpnService() {
         private const val FOREGROUND_SERVICE_ID: Int = NETFIX_NOTIFICATION_ID
         private const val PAUSE_NOTIFICATION_ID: Int = 3
         private const val CLOUDFLARE_CHECK_DELAY_MS = 3_000L
+        private const val NETWORK_SETTLE_MS = 1_500L
+        private const val PROXY_RESTART_ATTEMPTS = 3
+        private const val PROXY_RESTART_DELAY_MS = 1_000L
+        private const val PROXY_STABLE_MS = 10_000L
         private const val CLOUDFLARE_PERIODIC_CHECK_MS = 45L * 60 * 1000
         private const val NOTIFICATION_CHANNEL_ID: String = NETFIX_NOTIFICATION_CHANNEL_ID
         private var status: ServiceStatus = ServiceStatus.Disconnected
@@ -95,22 +101,18 @@ class ByeDpiVpnService : LifecycleVpnService() {
             private var lastNetwork: android.net.Network? = null
             override fun onAvailable(network: android.net.Network) {
                 super.onAvailable(network)
-                if (lastNetwork != null && lastNetwork != network) {
-                    if (isRunning) {
-                        lifecycleScope.launch {
-                            mutex.withLock {
-                                try {
-                                    switchStrategyForCurrentNetwork()
-                                    stopProxy()
-                                    stopTun2Socks()
-                                    startProxy()
-                                    startTun2Socks()
-                                } catch (e: Exception) {
-                                    Log.e(TAG, "Watchdog reconnect failed", e)
-                                }
-                            }
-                            checkCloudflareFreeze()
-                        }
+                val isVpnNetwork = connectivityManager.getNetworkCapabilities(network)
+                    ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+                if (isVpnNetwork) return
+                if (lastNetwork != null && lastNetwork != network && isRunning) {
+                    networkRestartJob?.cancel()
+                    networkRestartJob = lifecycleScope.launch {
+                        delay(NETWORK_SETTLE_MS)
+                        if (!isRunning) return@launch
+                        Log.i(TAG, "Сеть сменилась: перезапускаю обход")
+                        proxyFailures = 0
+                        mutex.withLock { restartProxyAndTunnel() }
+                        checkCloudflareFreeze()
                     }
                 }
                 lastNetwork = network
@@ -182,6 +184,26 @@ class ByeDpiVpnService : LifecycleVpnService() {
                 START_NOT_STICKY
             }
 
+            com.rupleide.netfix.data.RECONNECT_ACTION -> {
+                if (isRunning) {
+                    networkRestartJob?.cancel()
+                    lifecycleScope.launch {
+                        Log.i(TAG, "Переподключение по кнопке в уведомлении")
+                        proxyFailures = 0
+                        val restarted = mutex.withLock {
+                            if (isRunning) restartProxyAndTunnel()
+                            isRunning
+                        }
+                        if (restarted) checkCloudflareFreeze()
+                    }
+                } else {
+                    lifecycleScope.launch {
+                        if (prepare(this@ByeDpiVpnService) == null) start()
+                    }
+                }
+                START_NOT_STICKY
+            }
+
             SERVICE_INTERFACE -> {
                 Log.i(TAG, "Started by Android")
 
@@ -225,6 +247,8 @@ class ByeDpiVpnService : LifecycleVpnService() {
 
     private suspend fun start() {
         Log.i(TAG, "Starting")
+        val appContext = applicationContext
+        Thread({ com.rupleide.netfix.core.dnscheck.DnsCatalog.refreshIfStale(appContext) }, "DnsCatalog").apply { isDaemon = true }.start()
 
         val notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.cancel(PAUSE_NOTIFICATION_ID)
@@ -402,13 +426,36 @@ class ByeDpiVpnService : LifecycleVpnService() {
         }
         val fastFailArgs = VideoFastFail.extraArgs(this, strategyArgs)
         if (fastFailArgs.isNotEmpty()) Log.i(TAG, "Video fast fail: ${fastFailArgs.joinToString(" ")}")
+        val videoSupportArgs = VideoCascade.extraArgs(this, strategyArgs, fastFailArgs)
+        val videoCascadeArgs = VideoCascade.leadingArgs(this)
+        if (videoCascadeArgs.isNotEmpty() || videoSupportArgs.isNotEmpty()) {
+            Log.i(TAG, "Video cascade: ${(videoCascadeArgs + videoSupportArgs).joinToString(" ")}")
+        }
+        val noQuicArgs = VideoNoQuic.args(this)
+        if (noQuicArgs.isNotEmpty()) Log.i(TAG, "Видео без QUIC")
 
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         proxyJob = lifecycleScope.launch(Dispatchers.IO) {
-            val code = byeDpiProxy.startProxyTakingOver(preferences, resolvedPort, unfreezeArgs + secureDnsArgs + fastFailArgs, passthroughArgs)
+            val code = byeDpiProxy.startProxyTakingOver(preferences, resolvedPort, unfreezeArgs + secureDnsArgs + fastFailArgs + videoSupportArgs + noQuicArgs, passthroughArgs + videoCascadeArgs)
 
             delay(500)
 
             if (code != 0) {
+                if (proxyJob !== coroutineContext[Job]) {
+                    Log.w(TAG, "Proxy stopped with code $code after restart, ignoring the old run")
+                    return@launch
+                }
+                if (android.os.SystemClock.elapsedRealtime() - startedAt >= PROXY_STABLE_MS) proxyFailures = 0
+                proxyFailures += 1
+                if (isRunning && proxyFailures <= PROXY_RESTART_ATTEMPTS) {
+                    Log.w(TAG, "Proxy stopped with code $code, restarting (attempt $proxyFailures)")
+                    val attempt = proxyFailures
+                    lifecycleScope.launch {
+                        delay(PROXY_RESTART_DELAY_MS * attempt)
+                        if (isRunning) mutex.withLock { restartProxyAndTunnel() }
+                    }
+                    return@launch
+                }
                 Log.e(TAG, "Proxy stopped with code $code")
                 updateStatus(ServiceStatus.Failed)
                 stopTun2Socks()
@@ -417,6 +464,18 @@ class ByeDpiVpnService : LifecycleVpnService() {
         }
 
         Log.i(TAG, "Proxy started")
+    }
+
+    private suspend fun restartProxyAndTunnel() {
+        try {
+            switchStrategyForCurrentNetwork()
+            stopProxy()
+            stopTun2Socks()
+            startProxy()
+            startTun2Socks()
+        } catch (e: Exception) {
+            Log.e(TAG, "Watchdog reconnect failed", e)
+        }
     }
 
     private suspend fun stopProxy() {
@@ -463,7 +522,11 @@ class ByeDpiVpnService : LifecycleVpnService() {
         val port = activeProxyPort?.toString() ?: configuredPort
 
         val dnsIps = resolveTunnelDnsServers()
-        val ipv6 = sharedPreferences.getBoolean("ipv6_enable", false)
+        val ipv6 = if (sharedPreferences.contains("ipv6_enable")) {
+            sharedPreferences.getBoolean("ipv6_enable", false)
+        } else {
+            CompatibilityManager.videoIpv6Enabled(sharedPreferences) && underlyingNetworkHasIpv6()
+        }
 
         val tun2socksConfig = buildString {
             appendLine("tunnel:")
@@ -490,7 +553,15 @@ class ByeDpiVpnService : LifecycleVpnService() {
         val isSmartTv = sharedPreferences.getBoolean("is_smart_tv", false)
 
         val fd = createBuilder(dnsIps, ipv6).establish()
-            ?: throw IllegalStateException("VPN connection failed")
+            ?: run {
+                val reason = if (android.net.VpnService.prepare(this) != null) {
+                    "Android забрал у NetFix разрешение на VPN (часто после переустановки или включения другого VPN)"
+                } else {
+                    "Android не дал создать VPN: включён постоянный VPN другого приложения или блокировка без VPN"
+                }
+                Log.w(TAG, reason)
+                throw IllegalStateException("VPN connection failed: $reason")
+            }
 
         this.tunFd = fd
 
@@ -598,6 +669,20 @@ class ByeDpiVpnService : LifecycleVpnService() {
         return servers
     }
 
+    private fun underlyingNetworkHasIpv6(): Boolean = runCatching {
+        val manager = getSystemService(android.net.ConnectivityManager::class.java)
+        manager.allNetworks.any { network ->
+            val caps = manager.getNetworkCapabilities(network) ?: return@any false
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return@any false
+            if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@any false
+            manager.getLinkProperties(network)?.linkAddresses.orEmpty().any { link ->
+                val address = link.address
+                address is java.net.Inet6Address && !address.isLinkLocalAddress && !address.isSiteLocalAddress && !address.isLoopbackAddress &&
+                    (address.address[0].toInt() and 0xFE) != 0xFC
+            }
+        }
+    }.getOrDefault(false)
+
     private fun createBuilder(dnsIps: List<String>, ipv6: Boolean): Builder {
         Log.d(TAG, "DNS: $dnsIps")
         val builder = Builder()
@@ -640,6 +725,12 @@ class ByeDpiVpnService : LifecycleVpnService() {
             }
             AppListMode.AllTraffic -> {
                 builder.addDisallowedApplication(applicationContext.packageName)
+                for (packageName in CompatibilityManager.vpnExcludedApps(preferences)) {
+                    try {
+                        builder.addDisallowedApplication(packageName)
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
 

@@ -140,7 +140,11 @@ class RootDpiService : LifecycleService() {
             is ByeDpiProxyUIPreferences -> preferencesArgs.uiargs
         }
         require("--" !in args) { "Root mode does not support an argument terminator" }
-        val rootArgs = args + arrayOf("--ip", "127.0.0.1", "--port", PORT.toString(), "--transparent") + CloudflareUnfreeze.extraArgs(this) + VideoFastFail.extraArgs(this, args)
+        val fastFailArgs = VideoFastFail.extraArgs(this, args)
+        val cascadeArgs = VideoCascade.leadingArgs(this)
+        val withCascade = if (cascadeArgs.isEmpty() || args.isEmpty()) args else arrayOf(args[0]) + cascadeArgs + args.drop(1)
+        val rootArgs = withCascade + arrayOf("--ip", "127.0.0.1", "--port", PORT.toString(), "--transparent") +
+            CloudflareUnfreeze.extraArgs(this) + fastFailArgs + VideoCascade.extraArgs(this, args, fastFailArgs)
         proxyJob = lifecycleScope.launch(Dispatchers.IO) {
             val result = proxy.startProxyTakingOver(ByeDpiProxyCmdPreferences(rootArgs))
             if (isConnected) lifecycleScope.launch(Dispatchers.Main) {

@@ -2,12 +2,55 @@ package com.rupleide.netfix
 
 import com.rupleide.netfix.core.dpibypass.StreamChunkProbe
 import com.rupleide.netfix.core.dpibypass.StreamProbeResult
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StreamChunkProbeTest {
+    @Test
+    fun downloadDistinguishesMissingResponseFromStallAfterFirstBytes() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val noResponse = CountDownLatch(1)
+        val stalled = CountDownLatch(1)
+        server.createContext("/no-response") { exchange ->
+            exchange.use { noResponse.await(4, TimeUnit.SECONDS) }
+        }
+        server.createContext("/stall") { exchange ->
+            exchange.use {
+                exchange.sendResponseHeaders(206, StreamChunkProbe.CHUNK_BYTES.toLong())
+                exchange.responseBody.write(ByteArray(16_384))
+                exchange.responseBody.flush()
+                stalled.await(4, TimeUnit.SECONDS)
+            }
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val missing = StreamChunkProbe.download("$base/no-response", Proxy.NO_PROXY, 750, StreamChunkProbe.CHUNK_BYTES)
+            noResponse.countDown()
+            assertEquals(false, missing.loaded)
+            assertEquals(0, missing.bytes)
+            assertEquals(-1L, missing.firstByteMs)
+            assertTrue(missing.failure.orEmpty().startsWith("до ответа HTTP:"))
+
+            val partial = StreamChunkProbe.download("$base/stall", Proxy.NO_PROXY, 750, StreamChunkProbe.CHUNK_BYTES)
+            assertEquals(false, partial.loaded)
+            assertEquals(16_384, partial.bytes)
+            assertTrue(partial.firstByteMs >= 0)
+            assertTrue(partial.failure.orEmpty().startsWith("чтение тела HTTP 206:"))
+        } finally {
+            noResponse.countDown()
+            stalled.countDown()
+            server.stop(0)
+        }
+    }
+
     private fun format(mime: String, bitrate: Long, length: Long, url: String) =
         """{"mimeType":"$mime","bitrate":$bitrate,"contentLength":"$length","url":"$url"}"""
 

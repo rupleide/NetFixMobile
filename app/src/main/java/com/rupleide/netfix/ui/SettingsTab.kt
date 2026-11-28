@@ -26,13 +26,16 @@ import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.QrCode
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Help
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Warning
@@ -43,6 +46,7 @@ import androidx.compose.ui.unit.IntOffset
 import com.rupleide.netfix.ui.components.BypassGuard
 import com.rupleide.netfix.ui.components.CompatibilitySettingsRows
 import com.rupleide.netfix.ui.components.TunnelDnsRows
+import com.rupleide.netfix.ui.components.DnsCatalogRow
 import com.rupleide.netfix.ui.components.Nf
 import com.rupleide.netfix.ui.components.NfButton
 import com.rupleide.netfix.ui.components.NfCornerAura
@@ -287,7 +291,9 @@ fun SettingsTab(
     val scope = rememberCoroutineScope()
     val performFullExit = {
         val prefs = context.getSharedPreferences(context.packageName + "_preferences", android.content.Context.MODE_PRIVATE)
-        prefs.edit().putBoolean("service_enabled", false).commit()
+        val editor = prefs.edit().putBoolean("service_enabled", false)
+        com.rupleide.netfix.core.help.HelpSession.saveScanContinuation(editor)
+        editor.commit()
         try {
             android.service.quicksettings.TileService.requestListeningState(
                 context,
@@ -480,11 +486,13 @@ fun SettingsTab(
     val navOverlayReserve = safeBottomInset + com.rupleide.netfix.ui.components.navBarReserve()
 
     var isBatteryIgnored by remember { mutableStateOf(false) }
+    var accessibilityAutostartOn by remember { mutableStateOf(false) }
     val batteryCheckLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(context, batteryCheckLifecycle) {
         batteryCheckLifecycle.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             while (true) {
                 isBatteryIgnored = VendorAutoStartHelper.isBatteryOptimizationIgnored(context)
+                accessibilityAutostartOn = com.rupleide.netfix.service.NetFixAccessibilityService.isEnabled(context)
                 delay(2000)
             }
         }
@@ -701,6 +709,7 @@ fun SettingsTab(
                         title = "Плеер YouTube",
                         subtitle = "Что открывает кнопка YouTube на главной",
                         iconPainter = painterResource(id = R.drawable.ic_youtube),
+                        newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TV_YOUTUBE_107,
                         onClick = { showYoutubePlayerSheet = true },
                         trailing = { NfValueTrailing(if (youtubePlayerMode == "smarttube") "SmartTube" else youtubeClientLabel) }
                     )
@@ -710,7 +719,7 @@ fun SettingsTab(
                         title = "Приложение YouTube",
                         subtitle = "Что открывает кнопка YouTube на главной",
                         iconPainter = painterResource(id = R.drawable.ic_youtube),
-                        newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.YOUTUBE_APP,
+                        newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.VIDEO_FALLBACK_107,
                         onClick = { showYoutubeClientSheet = true },
                         trailing = { NfValueTrailing(youtubeClientLabel) }
                     )
@@ -741,6 +750,36 @@ fun SettingsTab(
                         TgProxyController.setAutostartEnabled(context, checked)
                     }
                 )
+                if (autostart && tv && com.rupleide.netfix.core.compat.CompatibilityManager.accessibilityAutostartEnabled(sharedPrefs)) {
+                    NfDivider()
+                    val openAccessibility = {
+                        val intent = android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { context.startActivity(intent) }
+                        Unit
+                    }
+                    NfRow(
+                        title = "Быстрый автозапуск",
+                        newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TV_REMOTE_107,
+                        subtitle = if (accessibilityAutostartOn) "NetFix запустится сразу после включения ТВ"
+                            else "Включите «NetFix: быстрый автозапуск» в «Специальных возможностях», и NetFix будет запускаться сразу после включения ТВ",
+                        icon = Icons.Default.Tv,
+                        onClick = openAccessibility,
+                        trailing = {
+                            if (accessibilityAutostartOn) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.Check, contentDescription = null, tint = Nf.GreenText, modifier = Modifier.size(18.dp))
+                                    Text("Включено", color = Nf.GreenText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            } else {
+                                NfMiniButton("Включить", onClick = openAccessibility)
+                            }
+                        }
+                    )
+                }
                 NfDivider()
                 NfSwitchRow(
                     title = "Автоподключение",
@@ -860,6 +899,20 @@ fun SettingsTab(
                         }
                     )
                     NfDivider()
+                    if (isTv) {
+                        val railPinned = com.rupleide.netfix.ui.components.rememberTvRailPinned()
+                        NfSwitchRow(
+                            title = "Меню слева всегда открыто",
+                            newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TV_REMOTE_107,
+                            subtitle = if (railPinned) "Меню не прячется" else "Меню прячется, если 15 секунд им не пользоваться",
+                            icon = Icons.Default.Menu,
+                            checked = railPinned,
+                            onCheckedChange = { checked ->
+                                sharedPrefs.edit().putBoolean(com.rupleide.netfix.ui.components.TV_RAIL_PINNED_KEY, checked).apply()
+                            }
+                        )
+                        NfDivider()
+                    }
                     NfRow(
                         title = "Сбросить онбординг",
                         subtitle = "Приветственный экран при перезапуске",
@@ -890,6 +943,7 @@ fun SettingsTab(
                         },
                         trailing = { NfValueTrailing(shortDnsName) }
                     )
+                    DnsCatalogRow()
                     if (isPrivateDnsBlocking && isCustomDnsSelected) {
                         val warnShape = RoundedCornerShape(14.dp)
                         Row(
@@ -902,13 +956,7 @@ fun SettingsTab(
                                 .background(Nf.Yellow.copy(alpha = 0.10f))
                                 .border(1.dp, Nf.Yellow.copy(alpha = 0.35f), warnShape)
                                 .clickable {
-                                    try {
-                                        context.startActivity(android.content.Intent("android.settings.PRIVATE_DNS_SETTINGS"))
-                                    } catch (_: Exception) {
-                                        try {
-                                            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS))
-                                        } catch (_: Exception) {}
-                                    }
+                                    com.rupleide.netfix.core.PrivateDnsSettings.open(context)
                                 }
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1000,16 +1048,24 @@ fun SettingsTab(
 
             if (stage >= 3) {
                 if (shown(7)) NfSection(title = "Отладка", modifier = Modifier.nfEnter(8).trackTop(sectionTops, 7)) {
-                    NfSwitchRow(
-                        title = "Запись логов",
-                        subtitle = "Записывать историю действий в память",
-                        icon = Icons.Default.BugReport,
-                        checked = debugEnabled,
-                        onCheckedChange = { checked ->
-                            debugEnabled = checked
-                            com.rupleide.netfix.core.debug.AppDebugManager.setEnabled(context, checked)
-                        }
-                    )
+                    if (com.rupleide.netfix.BuildConfig.DEBUG) {
+                        NfRow(
+                            title = "Запись логов",
+                            subtitle = "Всегда включена в этой сборке. Логи хранятся на устройстве",
+                            icon = Icons.Default.BugReport
+                        )
+                    } else {
+                        NfSwitchRow(
+                            title = "Запись логов",
+                            subtitle = "Записывать историю действий в память",
+                            icon = Icons.Default.BugReport,
+                            checked = debugEnabled,
+                            onCheckedChange = { checked ->
+                                debugEnabled = checked
+                                com.rupleide.netfix.core.debug.AppDebugManager.setEnabled(context, checked)
+                            }
+                        )
+                    }
                     NfDivider()
                     NfRow(
                         title = "Просмотр логов",
@@ -1025,6 +1081,7 @@ fun SettingsTab(
                         icon = Icons.Default.Share,
                         onClick = {
                             val appContext = context.applicationContext
+                            android.widget.Toast.makeText(appContext, "Проверяю видео YouTube, это займёт до 20 секунд", android.widget.Toast.LENGTH_LONG).show()
                             Thread {
                                 val message = com.rupleide.netfix.core.debug.DiagnosticReport.shareOrSave(appContext)
                                 if (message != null) {
@@ -1037,6 +1094,58 @@ fun SettingsTab(
                         trailing = { NfValueTrailing() }
                     )
                     NfDivider()
+                    if (com.rupleide.netfix.BuildConfig.BUILD_TYPE != "release") {
+                    NfRow(
+                        title = "Проверка видео YouTube",
+                        subtitle = "Проверит сервер видео напрямую и через NetFix, сам включит NetFix, если он выключен. Результат попадёт в диагностику",
+                        icon = Icons.Default.PlayCircle,
+                        onClick = {
+                            val appContext = context.applicationContext
+                            if (com.rupleide.netfix.core.debug.VideoCheck.isRunning) return@NfRow
+                            if (!com.rupleide.netfix.core.debug.AppDebugManager.isLoggingEnabled()) {
+                                debugEnabled = true
+                                com.rupleide.netfix.core.debug.AppDebugManager.setEnabled(appContext, true)
+                            }
+                            android.widget.Toast.makeText(appContext, "Проверяю видео, это займёт до минуты", android.widget.Toast.LENGTH_SHORT).show()
+                            Thread {
+                                com.rupleide.netfix.core.debug.VideoCheck.run(appContext)
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    android.widget.Toast.makeText(appContext, "Готово. Теперь нажмите «Поделиться диагностикой»", android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }.start()
+                        },
+                        trailing = { NfValueTrailing() }
+                    )
+                    NfDivider()
+                    NfRow(
+                        title = "Глубокий подбор способа",
+                        subtitle = if (com.rupleide.netfix.core.dpibypass.DeepTune.isRunning) com.rupleide.netfix.core.dpibypass.DeepTune.progress + ". Нажмите, чтобы остановить\n" + com.rupleide.netfix.core.dpibypass.DeepTune.reportText else if (com.rupleide.netfix.core.dpibypass.DeepTune.progress.isNotBlank()) com.rupleide.netfix.core.dpibypass.DeepTune.progress + "\n" + com.rupleide.netfix.core.dpibypass.DeepTune.reportText else "Ищет способ лучше текущего по скорости видео и числу открытых сайтов, 5-10 минут. Хуже не сделает: текущий способ меняется, только если новый подтвердился дважды",
+                        icon = Icons.Default.PlayCircle,
+                        onClick = {
+                            if (com.rupleide.netfix.core.dpibypass.DeepTune.isRunning) {
+                                com.rupleide.netfix.core.dpibypass.DeepTune.stop()
+                            } else {
+                                if (!com.rupleide.netfix.core.debug.AppDebugManager.isLoggingEnabled()) {
+                                    debugEnabled = true
+                                    com.rupleide.netfix.core.debug.AppDebugManager.setEnabled(context.applicationContext, true)
+                                }
+                                com.rupleide.netfix.core.dpibypass.DeepTune.start(context)
+                            }
+                        },
+                        trailing = { NfValueTrailing() }
+                    )
+                    NfDivider()
+                    if (com.rupleide.netfix.core.dpibypass.DeepTune.hasPrevious(context)) {
+                        NfRow(
+                            title = "Вернуть способ до глубокого подбора",
+                            subtitle = "Вернёт тот, что стоял раньше",
+                            icon = Icons.Default.PlayCircle,
+                            onClick = { com.rupleide.netfix.core.dpibypass.DeepTune.revert(context) },
+                            trailing = { NfValueTrailing() }
+                        )
+                        NfDivider()
+                    }
+                    }
                     NfRow(
                         title = "Помощник",
                         newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.HELP,
@@ -1656,13 +1765,7 @@ fun SettingsTab(
             onClick = {
                 dnsInstructionHostname?.let { copyDnsHostname(context, it) }
                 dnsInstructionPreset = null
-                try {
-                    context.startActivity(android.content.Intent("android.settings.PRIVATE_DNS_SETTINGS"))
-                } catch (_: Exception) {
-                    try {
-                        context.startActivity(android.content.Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS))
-                    } catch (_: Exception) {}
-                }
+                com.rupleide.netfix.core.PrivateDnsSettings.open(context)
             }
         )
     }

@@ -58,6 +58,9 @@ impl Default for Cfproxy429State {
 
 // Cloudflare proxy config
 pub static CFPROXY_ENABLED: AtomicBool = AtomicBool::new(true);
+pub static CFPROXY_PRIORITY: AtomicBool = AtomicBool::new(false);
+pub static TG_CF_FIRST: AtomicBool = AtomicBool::new(false);
+pub static TG_CF_FAILOVER: AtomicBool = AtomicBool::new(false);
 
 pub struct CfproxyConfig {
     pub user_domain: String,
@@ -154,6 +157,11 @@ pub struct Stats {
     pub bytes_down: AtomicI64,
     pub pool_hits: AtomicI64,
     pub pool_misses: AtomicI64,
+    pub sessions_slow: AtomicI64,
+    pub sessions_empty: AtomicI64,
+    pub sessions_tg_error: AtomicI64,
+    pub pool_dead: AtomicI64,
+    pub sessions_tg_444: AtomicI64,
 }
 
 pub static STATS: Lazy<Stats> = Lazy::new(Stats::default);
@@ -163,7 +171,7 @@ impl Stats {
         let ph = self.pool_hits.load(Ordering::Relaxed);
         let pm = self.pool_misses.load(Ordering::Relaxed);
         format!(
-            "total={} active={} ws={} tcp_fb={} cf={} bad={} err={} pool={}/{} up={} down={}",
+            "total={} active={} ws={} tcp_fb={} cf={} bad={} err={} pool={}/{} up={} down={} slow={} empty={} tgerr={} e444={} pooldead={}",
             self.connections_total.load(Ordering::Relaxed),
             self.connections_active.load(Ordering::Relaxed),
             self.connections_ws.load(Ordering::Relaxed),
@@ -175,6 +183,11 @@ impl Stats {
             ph + pm,
             human_bytes(self.bytes_up.load(Ordering::Relaxed)),
             human_bytes(self.bytes_down.load(Ordering::Relaxed)),
+            self.sessions_slow.load(Ordering::Relaxed),
+            self.sessions_empty.load(Ordering::Relaxed),
+            self.sessions_tg_error.load(Ordering::Relaxed),
+            self.sessions_tg_444.load(Ordering::Relaxed),
+            self.pool_dead.load(Ordering::Relaxed),
         )
     }
 
@@ -261,10 +274,27 @@ fn android_log_line(line: &str) {
 #[cfg(not(target_os = "android"))]
 fn android_log_line(_line: &str) {}
 
+const LOG_RING_CAPACITY: usize = 400;
+
+static LOG_RING: Lazy<parking_lot::Mutex<std::collections::VecDeque<String>>> =
+    Lazy::new(|| parking_lot::Mutex::new(std::collections::VecDeque::with_capacity(LOG_RING_CAPACITY)));
+
 fn emit(prefix: &str, msg: &str) {
     let line = format!("{}{}", prefix, msg);
     eprintln!("{}", line);
     android_log_line(&line);
+    let mut ring = LOG_RING.lock();
+    if ring.len() >= LOG_RING_CAPACITY {
+        ring.pop_front();
+    }
+    ring.push_back(line);
+}
+
+pub fn take_log_lines() -> String {
+    let mut ring = LOG_RING.lock();
+    let lines: Vec<String> = ring.drain(..).collect();
+    lines.join("
+")
 }
 
 pub fn log_info(msg: &str) {

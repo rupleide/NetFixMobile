@@ -36,6 +36,7 @@ fun NetworkAssistantHintStrip(onClick: () -> Unit, modifier: Modifier = Modifier
         modifier = modifier
             .fillMaxWidth()
             .height(44.dp)
+            .nfTvFocus(corner = 16.dp, inside = true)
             .clip(shape)
             .background(Nf.Glass)
             .border(1.dp, Nf.Line, shape)

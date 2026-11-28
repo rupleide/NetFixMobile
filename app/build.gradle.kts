@@ -17,8 +17,8 @@ android {
         applicationId = "com.rupleide.netfix"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.6"
+        versionCode = 10
+        versionName = "1.0.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -43,7 +43,7 @@ android {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
-            val betaExpiresAtMs = (project.findProperty("netfixBetaExpiresAtMs") as String?) ?: "1794776400000"
+            val betaExpiresAtMs = (project.findProperty("netfixBetaExpiresAtMs") as String?) ?: "1797368400000"
             buildConfigField("long", "BETA_EXPIRES_AT_MS", "${betaExpiresAtMs}L")
             buildConfigField("long", "BETA_BUILT_AT_MS", "${System.currentTimeMillis()}L")
         }
@@ -144,11 +144,16 @@ tasks.register("applyByedpiPatch") {
     val patchesWithMarkers = listOf(
         file("src/main/cpp/patches/byedpi-cloudflare-redirect.patch") to "redirect_set",
         file("src/main/cpp/patches/byedpi-dns-redirect.patch") to "dns_redirect_addr",
-        file("src/main/cpp/patches/byedpi-quic-giveup.patch") to "quic_giveup_ms"
+        file("src/main/cpp/patches/byedpi-quic-giveup.patch") to "quic_giveup_ms",
+        file("src/main/cpp/patches/byedpi-video-dead.patch") to "dead_ttl",
+        file("src/main/cpp/patches/byedpi-tlsrec-repeat.patch") to "desync.c:tlsrec_repeat_total",
+        file("src/main/cpp/patches/byedpi-quic-block.patch") to "quic_block"
     )
     doLast {
         patchesWithMarkers.forEach { (patchFile, marker) ->
-            val alreadyPatched = File(byedpiDir, "params.h").readText().contains(marker)
+            val markerFile = marker.substringBefore(':', "params.h")
+            val markerText = marker.substringAfter(':')
+            val alreadyPatched = File(byedpiDir, markerFile).readText().contains(markerText)
             if (alreadyPatched) return@forEach
             val git = findGitExecutable()
                 ?: throw GradleException("byedpi без правки ${patchFile.name}, а git не найден: выполните «git apply ${patchFile.path}» в ${byedpiDir.path}")
@@ -168,5 +173,5 @@ tasks.named("preBuild") {
 }
 
 base {
-    archivesName.set("NetFix-Mobile-v1.0.6")
+    archivesName.set("NetFix-Mobile-v1.0.7")
 }

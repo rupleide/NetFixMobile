@@ -144,6 +144,26 @@ private fun featureTitle(feature: CompatFeature): String = when (feature) {
     CompatFeature.TgProxyDefaultDc -> "Прямые адреса Telegram"
     CompatFeature.TgProxyCfPlain -> "Cloudflare без TLS для Telegram"
     CompatFeature.ScanSecureResolve -> "Подбор при подмене DNS"
+    CompatFeature.TgProxyCfFirst -> "Telegram через Cloudflare"
+    CompatFeature.TgProxyCfFailover -> "Запасной путь для Telegram"
+    CompatFeature.TunnelDnsForAi -> "Ваш DNS для ChatGPT и Gemini"
+    CompatFeature.VideoCascade -> "Свой способ для видео YouTube"
+    CompatFeature.VideoDeadNodeFastFail -> "Без ожидания закрытых серверов видео"
+    CompatFeature.VideoIpv6 -> "IPv6 для видео"
+    CompatFeature.VideoByteSplit -> "Мелкая нарезка для видео"
+    CompatFeature.ReconnectButton -> "Кнопка «Заново»"
+    CompatFeature.AccessibilityAutostart -> "Быстрый автозапуск"
+    CompatFeature.ScanVideoFirst -> "Подбор ставит видео выше сайтов"
+    CompatFeature.VideoDirectFallback -> "Видео напрямую, если обход мешает"
+    CompatFeature.VideoNoQuic -> "Режим «Видео без QUIC»"
+    CompatFeature.PlayerApiFallback -> "Проверка видео через запасной адрес"
+    CompatFeature.DnsCatalogRemote -> "Обновлять список DNS сам"
+    CompatFeature.DnsAddressRefresh -> "Новый адрес DNS, если старый замолчал"
+    CompatFeature.ScanVideoFinalists -> "Подбор проверяет видео у способов для видеосерверов"
+    CompatFeature.HonestAiCheck -> "Честная проверка ChatGPT и Gemini"
+    CompatFeature.CommunityStrategies -> "Способы от пользователей"
+    CompatFeature.YtdlnisInBypass -> "YTDLnis в списке NetFix"
+    CompatFeature.NoDpiTubeOutsideVpn -> "NoDpiTube мимо NetFix"
 }
 
 private fun featureSubtitle(feature: CompatFeature): String = when (feature) {
@@ -168,6 +188,26 @@ private fun featureSubtitle(feature: CompatFeature): String = when (feature) {
     CompatFeature.TgProxyDefaultDc -> "При автовыборе адресов DC прокси сначала подключается к Telegram напрямую, это быстрее"
     CompatFeature.TgProxyCfPlain -> "Прокси Telegram подключается к Cloudflare через порт 80, если не вышло, то как раньше"
     CompatFeature.ScanSecureResolve -> "Если сеть не отдаёт адрес YouTube, подбор и помощник узнают его сами и проверяют заново"
+    CompatFeature.TgProxyCfFirst -> "Прокси сразу идёт через Cloudflare и не показывает окно «некорректные настройки»"
+    CompatFeature.TgProxyCfFailover -> "Если сервер Cloudflare молчит, прокси берёт другой, а если молчат все, идёт напрямую"
+    CompatFeature.TunnelDnsForAi -> "Если вы выбрали DNS внутри NetFix, ChatGPT и Gemini сначала спрашивают его"
+    CompatFeature.VideoCascade -> "Для серверов видео NetFix пробует способы по очереди и запоминает рабочий"
+    CompatFeature.VideoDeadNodeFastFail -> "Если сервер видео закрыт, YouTube сразу переходит на запасной, а не ждёт"
+    CompatFeature.VideoIpv6 -> "Если у сети есть IPv6, видео тоже идёт через NetFix по IPv6"
+    CompatFeature.VideoByteSplit -> "Если другие способы не помогли, NetFix режет начало соединения с видео на мелкие части"
+    CompatFeature.ReconnectButton -> "Кнопка в уведомлении NetFix подключает обход заново, если после смены сети всё зависло"
+    CompatFeature.AccessibilityAutostart -> "Через «Специальные возможности» NetFix запускается сразу после включения ТВ"
+    CompatFeature.ScanVideoFirst -> "Подбор выбирает способ, на котором загрузилось видео, даже если сайтов открылось меньше"
+    CompatFeature.VideoDirectFallback -> "Если ни один способ не открыл сервер видео, NetFix пробует подключиться к нему напрямую"
+    CompatFeature.VideoNoQuic -> "Помощник может перевести видео на обычное соединение, где работают способы NetFix"
+    CompatFeature.PlayerApiFallback -> "Если youtube.com недоступен, видео проверяется через адрес приложения YouTube"
+    CompatFeature.DnsCatalogRemote -> "Раз в сутки NetFix скачивает свежий список DNS. Без этого список обновляется кнопкой в разделе DNS"
+    CompatFeature.DnsAddressRefresh -> "Если выбранный DNS перестал отвечать, NetFix узнаёт его новый адрес"
+    CompatFeature.ScanVideoFinalists -> "Подбор проверяет видео ещё у двух способов для серверов видео. Дольше на полминуты"
+    CompatFeature.HonestAiCheck -> "Проверка DNS отмечает ChatGPT и Gemini рабочими, только если открываются и адреса их приложений"
+    CompatFeature.CommunityStrategies -> "Подбор пробует ещё два способа для YouTube, которые прислали пользователи"
+    CompatFeature.YtdlnisInBypass -> "Загрузчик видео YTDLnis сразу идёт через NetFix, убрать можно в «Обходе приложений»"
+    CompatFeature.NoDpiTubeOutsideVpn -> "У NoDpiTube свой обход, поэтому NetFix его не трогает, даже в режиме «Все приложения»"
 }
 
 private fun featureIcon(feature: CompatFeature) = when (feature) {
@@ -192,6 +232,26 @@ private fun featureIcon(feature: CompatFeature) = when (feature) {
     CompatFeature.TgProxyDefaultDc -> Icons.Default.Hub
     CompatFeature.TgProxyCfPlain -> Icons.Default.Cloud
     CompatFeature.ScanSecureResolve -> Icons.Default.Dns
+    CompatFeature.TgProxyCfFirst -> Icons.Default.Cloud
+    CompatFeature.TgProxyCfFailover -> Icons.Default.Hub
+    CompatFeature.TunnelDnsForAi -> Icons.Default.Dns
+    CompatFeature.VideoCascade -> Icons.Default.PlayCircle
+    CompatFeature.VideoDeadNodeFastFail -> Icons.Default.Sync
+    CompatFeature.VideoIpv6 -> Icons.Default.Hub
+    CompatFeature.VideoByteSplit -> Icons.Default.PlayCircle
+    CompatFeature.ReconnectButton -> Icons.Default.Sync
+    CompatFeature.AccessibilityAutostart -> Icons.Default.Tv
+    CompatFeature.ScanVideoFirst -> Icons.Default.PlayCircle
+    CompatFeature.VideoDirectFallback -> Icons.Default.PlayCircle
+    CompatFeature.VideoNoQuic -> Icons.Default.PlayCircle
+    CompatFeature.PlayerApiFallback -> Icons.Default.PlayCircle
+    CompatFeature.DnsCatalogRemote -> Icons.Default.Dns
+    CompatFeature.DnsAddressRefresh -> Icons.Default.Dns
+    CompatFeature.ScanVideoFinalists -> Icons.Default.PlayCircle
+    CompatFeature.HonestAiCheck -> Icons.Default.Dns
+    CompatFeature.CommunityStrategies -> Icons.Default.AutoAwesome
+    CompatFeature.YtdlnisInBypass -> Icons.Default.PlayCircle
+    CompatFeature.NoDpiTubeOutsideVpn -> Icons.Default.Tv
 }
 
 private val featuresWithOwnControl = setOf(CompatFeature.SystemTunnelDns, CompatFeature.SecureDns, CompatFeature.TgProxyCfPlain)
@@ -202,7 +262,7 @@ private fun dnsModeLabel(mode: TunnelDnsMode, customName: String?): String = whe
     TunnelDnsMode.Custom -> customName ?: "Свой адрес"
 }
 
-private val tunnelDnsPresets = com.rupleide.netfix.core.dnscheck.TunnelDnsCatalog.presets
+private val tunnelDnsPresets get() = com.rupleide.netfix.core.dnscheck.TunnelDnsCatalog.presets
 
 private const val TUNNEL_DNS_SYSTEM = com.rupleide.netfix.core.dnscheck.TunnelDnsCatalog.SYSTEM
 private const val TUNNEL_DNS_CLOUDFLARE = com.rupleide.netfix.core.dnscheck.TunnelDnsCatalog.CLOUDFLARE
@@ -311,8 +371,71 @@ private fun ColumnScope.CompatibilityAdvancedRows(state: CompatibilitySettingsSt
                 onCheckedChange = { state.applyFeature(feature, it) }
             )
             NfDivider()
+            if (feature == CompatFeature.VideoNoQuic && state.features[feature] == true) VideoNoQuicRow()
         }
     }
+}
+
+@Composable
+private fun ColumnScope.VideoNoQuicRow() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences(context.packageName + "_preferences", android.content.Context.MODE_PRIVATE) }
+    var on by remember { mutableStateOf(com.rupleide.netfix.core.dpibypass.VideoNoQuic.userOn(prefs)) }
+    NfSwitchRow(
+        title = "Видео без QUIC",
+        subtitle = "Включите, если лента YouTube грузится, а видео нет. Видео пойдёт через обычное соединение",
+        icon = Icons.Default.PlayCircle,
+        checked = on,
+        onCheckedChange = { checked ->
+            on = checked
+            com.rupleide.netfix.core.dpibypass.VideoNoQuic.setUserOn(prefs, checked)
+            if (com.rupleide.netfix.core.dpibypass.ServiceManager.isAlive) restartBypassForDns(context)
+        }
+    )
+    NfDivider()
+}
+
+@Composable
+fun ColumnScope.DnsCatalogRow() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences(context.packageName + "_preferences", android.content.Context.MODE_PRIVATE) }
+    if (!CompatibilityManager.availableInBehavior(prefs, CompatFeature.DnsCatalogRemote)) return
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var updating by remember { mutableStateOf(false) }
+    var revision by remember { mutableStateOf(com.rupleide.netfix.core.dnscheck.DnsCatalog.revision) }
+    var updatedAt by remember { mutableStateOf(com.rupleide.netfix.core.dnscheck.DnsCatalog.updatedAt(context)) }
+    val subtitle = when {
+        updating -> "Обновляю…"
+        revision == 0 -> "Встроенный в приложение"
+        updatedAt > 0 -> "Версия $revision от ${java.text.SimpleDateFormat("dd.MM.yyyy", java.util.Locale.getDefault()).format(java.util.Date(updatedAt))}"
+        else -> "Версия $revision"
+    }
+    val refresh: () -> Unit = {
+        if (!updating) {
+            updating = true
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { com.rupleide.netfix.core.dnscheck.DnsCatalog.refreshNow(context) }
+                revision = com.rupleide.netfix.core.dnscheck.DnsCatalog.revision
+                updatedAt = com.rupleide.netfix.core.dnscheck.DnsCatalog.updatedAt(context)
+                updating = false
+                val text = when (result) {
+                    com.rupleide.netfix.core.dnscheck.DnsCatalog.RefreshResult.Updated -> "Список DNS обновлён"
+                    com.rupleide.netfix.core.dnscheck.DnsCatalog.RefreshResult.Same -> "У вас уже последний список DNS"
+                    com.rupleide.netfix.core.dnscheck.DnsCatalog.RefreshResult.Failed -> "Не получилось скачать список, проверьте интернет"
+                }
+                android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    NfDivider()
+    NfRow(
+        title = "Список готовых DNS",
+        subtitle = subtitle,
+        icon = Icons.Default.Dns,
+        newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.FIXES_107,
+        onClick = refresh,
+        trailing = { NfMiniButton("Обновить", onClick = refresh) }
+    )
 }
 
 @Composable
@@ -340,8 +463,12 @@ fun ColumnScope.TunnelDnsRows(state: CompatibilitySettingsState) {
     )
     if (state.dnsMode == TunnelDnsMode.Custom) {
         var draft by remember(state.customDnsName) {
-            mutableStateOf(state.customDnsName?.let { name -> tunnelDnsPresets.firstOrNull { it.name == name }?.address ?: name } ?: state.customDns)
+            mutableStateOf(
+                state.customDnsName?.let { name -> tunnelDnsPresets.firstOrNull { it.name == name }?.address ?: name.takeIf { dnsHostname.matches(it) } }
+                    ?: state.customDns
+            )
         }
+        var edited by remember(state.customDnsName) { mutableStateOf(false) }
         var resolveFailed by remember { mutableStateOf(false) }
         var resolvedHost by remember { mutableStateOf<String?>(null) }
         val isHostname = dnsHostname.matches(draft.trim())
@@ -350,7 +477,7 @@ fun ColumnScope.TunnelDnsRows(state: CompatibilitySettingsState) {
         LaunchedEffect(draft) {
             resolveFailed = false
             delay(HOSTNAME_RESOLVE_DELAY_MS)
-            if (isHostname) {
+            if (isHostname && edited) {
                 val host = draft.trim()
                 val servers = resolveDnsAddress(host)
                 if (servers.isEmpty()) {
@@ -371,6 +498,7 @@ fun ColumnScope.TunnelDnsRows(state: CompatibilitySettingsState) {
                 value = draft,
                 onValueChange = {
                     draft = it
+                    edited = true
                     if (!dnsHostname.matches(it.trim())) state.applyCustomDns(it)
                 },
                 label = "Адрес DNS",

@@ -8,6 +8,7 @@ const val START_ACTION = "start"
 const val STOP_ACTION = "stop"
 const val RESUME_ACTION = "resume"
 const val PAUSE_ACTION = "pause"
+const val RECONNECT_ACTION = "com.rupleide.netfix.action.RECONNECT"
 const val START_FROM_TILE_ACTION = "com.rupleide.netfix.action.START_FROM_TILE"
 
 const val STARTED_BROADCAST = "com.rupleide.netfix.STARTED"
@@ -48,6 +49,11 @@ var tileStartRequestedGlobal by mutableStateOf(false)
 var updateSheetDismissedThisSession = false
 var vpnConsentUnavailableGlobal by mutableStateOf(false)
 var helpOpenRequestGlobal by mutableStateOf<String?>(null)
+var sharedStrategyRequestGlobal by mutableStateOf<com.rupleide.netfix.core.dpibypass.StrategyShare.Shared?>(null)
+
+class AppBanner(val title: String, val text: String, val durationMs: Long = 6000L)
+
+var appBannerGlobal by mutableStateOf<AppBanner?>(null)
 val helpScreenVisibleGlobal = mutableStateOf(false)
 var whatsNewRequestGlobal by mutableStateOf<String?>(null)
 var settingsSectionRequestGlobal by mutableStateOf<Int?>(null)

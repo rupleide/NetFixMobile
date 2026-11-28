@@ -104,11 +104,13 @@ fun Modifier.nfTvFocus(
     inside: Boolean = false,
     gapColor: Color = Nf.Bg
 ): Modifier {
-    if (!LocalIsTv.current) return this
+    val isTv = LocalIsTv.current
+    val keyNavigation = androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard
     val animationsEnabled = rememberAnimationsEnabled()
     var focused by remember { mutableStateOf(false) }
+    val showFocus = focused && (isTv || keyNavigation)
     val target = when {
-        !focused || !animationsEnabled || inside -> 1f
+        !showFocus || !animationsEnabled || inside -> 1f
         wide -> 1.02f
         else -> grow
     }
@@ -118,7 +120,7 @@ fun Modifier.nfTvFocus(
         label = "nfTvFocusScale"
     )
     val glow by animateFloatAsState(
-        targetValue = if (focused) 1f else 0f,
+        targetValue = if (showFocus) 1f else 0f,
         animationSpec = tween(if (animationsEnabled) 140 else 0),
         label = "nfTvFocusGlow"
     )

@@ -380,7 +380,7 @@ private fun CurrentStep(fix: HelpFix, appLabel: String?, busyText: String?, cont
         Box(modifier = Modifier.weight(1f)) { Text(fix.titleFor(appLabel), color = Nf.Text, fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold) }
         if (fix.role == HelpFixRole.Manual) Pill("вручную")
     }
-    Body(HelpPlanner.detailFor(fix, HelpSession.facts) ?: fix.textFor(appLabel), Soft, 15)
+    Body(HelpPlanner.detailFor(fix, HelpSession.facts) ?: fix.textFor(appLabel, HelpSession.facts?.isTv == true), Soft, 15)
     if (busyText != null) {
         val verifying = StrategyTestManager.isVerifying && StrategyTestManager.verifyTotal > 0
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -395,7 +395,7 @@ private fun CurrentStep(fix: HelpFix, appLabel: String?, busyText: String?, cont
         Body("Можно свернуть NetFix, работа не остановится.", size = 13)
         return
     }
-    if (fix.kind != HelpFixKind.Advice && measurable()) {
+    if (fix.kind != HelpFixKind.Advice && fix != HelpFix.RestartNetFix && fix != HelpFix.VideoWithoutQuic && measurable()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Default.Refresh, contentDescription = null, tint = Nf.TextSub, modifier = Modifier.size(16.dp))
             Text(
@@ -418,10 +418,10 @@ private fun CurrentStep(fix: HelpFix, appLabel: String?, busyText: String?, cont
         return
     }
     val freshCheck = remember(fix, HelpSession.index) { HelpActions.hasFreshCheck(context, fix) }
-    val label = when (fix.kind) {
-        HelpFixKind.Auto -> "Исправить"
-        HelpFixKind.Manual -> "Открыть настройки"
-        HelpFixKind.Advice -> "Понятно"
+    val label = when {
+        fix.kind == HelpFixKind.Auto -> "Исправить"
+        fix.kind == HelpFixKind.Manual -> "Открыть настройки"
+        else -> "Понятно"
     }
     when {
         fix.kind == HelpFixKind.Advice -> NfButton(label, onClick = { HelpSession.apply(context) }, style = NfButtonStyle.Secondary, modifier = Modifier.tvPrimaryFocus(fix))
@@ -639,7 +639,7 @@ fun HelpWaitingView() {
                     NumberedLine(2, "Подождите секунд 10, пока загрузятся чаты")
                     NumberedLine(3, "Вернитесь сюда")
                 }
-                else -> Body(fix.textFor(HelpSession.facts?.targetLabel), Soft)
+                else -> Body(fix.textFor(HelpSession.facts?.targetLabel, HelpSession.facts?.isTv == true), Soft)
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

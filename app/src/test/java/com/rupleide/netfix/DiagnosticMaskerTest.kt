@@ -19,9 +19,9 @@ class DiagnosticMaskerTest {
     }
 
     @Test
-    fun globalIpv6IsMaskedAndLinkLocalIsKept() {
-        val masked = DiagnosticMasker.mask("a 2a02:6b8::feed:0ff b fe80::1 c ::1")
-        assertEquals("a x.x.x.x b fe80::1 c ::1", masked)
+    fun ipv6MasksIdentifyingAddressesAndKeepsGenericAddresses() {
+        val masked = DiagnosticMasker.mask("a 2a02:6b8::feed:0ff b fe80::1 c ::1 d fe80::2030:40ff:fe50:6070%wlan0 e fd12:3456::abcd")
+        assertEquals("a x.x.x.x b fe80::1 c ::1 d x.x.x.x%wlan0 e x.x.x.x", masked)
     }
 
     @Test

@@ -21,6 +21,14 @@ class WhatsNewTest {
         assertFalse(WhatsNew.isNew(WhatsNewIds.TG_BLOCKS, "1.0.7"))
         assertTrue(WhatsNew.isNew(WhatsNewIds.TG_DC_ADDRESSES, "1.0.6"))
         assertFalse(WhatsNew.isNew(WhatsNewIds.TG_DC_ADDRESSES, "1.0.5"))
+        assertFalse(WhatsNew.isNew(WhatsNewIds.TG_DC_ADDRESSES, "1.0.7"))
+        assertTrue(WhatsNew.isNew(WhatsNewIds.TG_NO_POPUP, "1.0.7"))
+        assertTrue(WhatsNew.isNew(WhatsNewIds.CLEAN_UPDATE, "1.0.7"))
+        assertFalse(WhatsNew.isNew(WhatsNewIds.TG_NO_POPUP, "1.0.6"))
+        assertTrue(WhatsNew.isNew(WhatsNewIds.PLAY_PROTECT_107, "1.0.7"))
+        assertTrue(WhatsNew.isNew(WhatsNewIds.SHARE_107, "1.0.7"))
+        assertTrue(WhatsNew.isNew(WhatsNewIds.TG_FAILOVER, "1.0.7"))
+        assertTrue(WhatsNew.isNew(WhatsNewIds.TV_YOUTUBE_107, "1.0.7"))
     }
 
     @Test

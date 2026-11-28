@@ -41,7 +41,7 @@
 | Источник | Ссылка |
 |:---:|:---:|
 | 🚀 GitHub (рекомендуется) | **[Скачать последнюю версию](https://github.com/rupleide/NetFixMobile/releases/latest)** |
-| ☁️ Google Drive (зеркало) | **[Открыть зеркало](https://drive.google.com/file/d/1lDQ7sbHKAMlLz0URb6JMlphQ4OJmmI-C/view)** |
+| ☁️ Google Drive (зеркало) | **[Открыть зеркало](https://drive.google.com/file/d/1nJkMHhbwDs12OhP4IdSkz5tYpcf46d2z/view)** |
 
 </div>
 
@@ -72,7 +72,7 @@
 - **Здесь НЕТ вирусов.** Заражать устройства собственных пользователей нет никакого смысла.
 - **Чистые ядра:** приложение использует оригинальные нативные наработки обхода блокировок и локального прокси Телеграм (Proxy Telegram) из проектов **[romanvht/ByeByeDPI](https://github.com/romanvht/ByeByeDPI)** and **[amurcanov/tg-ws-proxy-android](https://github.com/amurcanov/tg-ws-proxy-android)**.
 - **Прозрачность:** NetFix Mobile - это просто удобная оболочка для управления обходом и службой **TgWsProxy Android** (прокси Телеграм / Proxy Telegram). Исходный код доступен для проверки полностью.
-- **VirusTotal:** проверка появится здесь сразу после первого стабильного релиза APK.
+- **VirusTotal:** [проверка APK v1.0.7](https://www.virustotal.com/gui/file/30aab32902c0e492e0a958942b390054aadd4a107188ecf676d8588e8c8ec779).
 
 ---
 
@@ -249,5 +249,5 @@ git clone https://github.com/rupleide/NetFixMobile.git
 
 <div align="center">
   <sub>Разработано с ❤️ для тех, кто хочет просто нажать на кнопку</sub><br/>
-  <sub>v1.0.6 · 2026</sub>
+  <sub>v1.0.7 · 2026</sub>
 </div>

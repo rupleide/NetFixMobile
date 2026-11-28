@@ -3,11 +3,7 @@ package com.rupleide.netfix.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.net.VpnService
 import com.rupleide.netfix.MainActivity
-import com.rupleide.netfix.core.dpibypass.ServiceManager
-import com.rupleide.netfix.core.tgproxy.TgProxyController
-import com.rupleide.netfix.data.Mode
 
 class BootReceiver : BroadcastReceiver() {
 
@@ -23,27 +19,10 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
 
-        val prefs = appCtx.getSharedPreferences(appCtx.packageName + "_preferences", Context.MODE_PRIVATE)
-        val autostart = prefs.getBoolean("autostart", false)
-
         val isBoot = intent.action == Intent.ACTION_BOOT_COMPLETED ||
                 intent.action == Intent.ACTION_REBOOT ||
                 intent.action == "android.intent.action.QUICKBOOT_POWERON"
 
-        if (isBoot && autostart) {
-            val wantsYoutube = prefs.getBoolean("wants_youtube_bypass", true)
-            val wantsTelegram = prefs.getBoolean("telegram_proxy_enabled_by_user", true)
-            if (wantsYoutube && ServiceManager.prepare(appCtx) == null) {
-                ServiceManager.start(appCtx, Mode.VPN)
-            }
-            if (wantsTelegram) {
-                if (wantsYoutube) {
-                    TgProxyController.startAsync(appCtx, {}, {})
-                } else {
-                    com.rupleide.netfix.core.tgproxy.TgProxyService.startInForeground(appCtx, openTelegram = false)
-                }
-            }
-            WatchdogWorker.schedulePeriodicWork(appCtx)
-        }
+        if (isBoot) BootAutostart.run(appCtx, intent.action ?: "boot")
     }
 }

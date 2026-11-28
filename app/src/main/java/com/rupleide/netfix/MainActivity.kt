@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        com.rupleide.netfix.core.debug.AppDebugManager.init(this)
+        if (!BuildConfig.DEBUG) com.rupleide.netfix.core.debug.AppDebugManager.init(this)
         installSplashScreen()
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
@@ -150,6 +150,12 @@ class MainActivity : ComponentActivity() {
             requestNotificationPermissionIfNeeded()
         }
         handleHelpRequest(intent)
+        if (savedInstanceState == null) handleSharedStrategy(intent)
+        if (savedInstanceState == null && intent.action == android.content.Intent.ACTION_MAIN &&
+            com.rupleide.netfix.core.help.HelpSession.shouldResumeScanAfterFullExit(this)
+        ) {
+            com.rupleide.netfix.data.helpOpenRequestGlobal = com.rupleide.netfix.core.help.HelpSession.RESTART_SCAN_REQUEST
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(
                 android.graphics.Color.TRANSPARENT
@@ -167,7 +173,7 @@ class MainActivity : ComponentActivity() {
             var setupDone by remember { mutableStateOf(prefs.getBoolean("wizard_is_setup_complete", false)) }
             var wantsYoutubeBypass by remember { mutableStateOf(prefs.uiShowYoutube()) }
             var telegramProxyEnabledByUser by remember { mutableStateOf(prefs.uiShowTelegram()) }
-            var selectedTab by remember { mutableIntStateOf(0) }
+            var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
             val compatibilityPromptEligible = remember {
                 storedVal && CompatibilityManager.shouldPromptAfterUpdate(prefs, BuildConfig.VERSION_CODE)
             }
@@ -488,6 +494,10 @@ class MainActivity : ComponentActivity() {
 
                     com.rupleide.netfix.ui.components.VpnConsentUnavailableSheet()
 
+                    if (onboardingCompleted && !showSplash) com.rupleide.netfix.ui.components.SharedStrategySheet()
+
+                    com.rupleide.netfix.ui.components.AppBannerHost(modifier = Modifier.align(Alignment.TopCenter))
+
                     com.rupleide.netfix.ui.components.CompatibilityUpdateSheet(
                         eligible = compatibilityPromptEligible,
                         canShow = onboardingCompleted && !showSplash && mainContentVisible && selectedTab == 0
@@ -517,6 +527,19 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         handleTileStartRequest(intent)
         handleHelpRequest(intent)
+        handleSharedStrategy(intent)
+    }
+
+    private fun handleSharedStrategy(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        intent.action = Intent.ACTION_MAIN
+        val shared = com.rupleide.netfix.core.dpibypass.StrategyShare.extract(text)
+        if (shared == null) {
+            android.widget.Toast.makeText(this, "В этом тексте нет способа NetFix", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        com.rupleide.netfix.data.sharedStrategyRequestGlobal = shared
     }
 
     private fun handleHelpRequest(intent: Intent?) {
@@ -562,6 +585,7 @@ private fun ProxyNavigationBar(
     val indicatorColor = Color(0xFF2D2D30)
 
     val tv = com.rupleide.netfix.ui.components.LocalIsTv.current
+    val keyNavigation = androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard
     val selectedActiveIndex = activeNavItems.indexOfFirst { it.first == selectedTab }.coerceAtLeast(0)
     val indicatorIndex = remember { androidx.compose.animation.core.Animatable(selectedActiveIndex.toFloat()) }
     val dragVisualIndex = indicatorIndex.value
@@ -644,9 +668,7 @@ private fun ProxyNavigationBar(
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(22.dp))
                                 .background(tabBgColor)
-                                .then(
-                                    if (tv && isFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(22.dp)) else Modifier
-                                )
+                                .border(2.dp, if ((tv || keyNavigation) && isFocused) Color.White else Color.Transparent, RoundedCornerShape(22.dp))
                                 .then(
                                     if (originalIndex == selectedTab) Modifier.focusRequester(navBarFocusRequester) else Modifier
                                 )

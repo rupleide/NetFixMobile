@@ -39,6 +39,24 @@ fun describeAttempt(fix: HelpFix, answer: HelpAnswer, note: String?): String = w
 }
 
 object HelpSession {
+    internal const val RESTART_SCAN_REQUEST = "resume_scan_after_full_exit"
+
+    internal fun shouldResumeScanAfterFullExit(context: Context): Boolean =
+        context.getPreferences().getBoolean(RESTART_SCAN_REQUEST, false)
+
+    internal fun saveScanContinuation(editor: android.content.SharedPreferences.Editor) {
+        if (symptom == HelpSymptom.ScanZero && stage == HelpStage.Fix && currentFix == HelpFix.RestartNetFix) {
+            editor.putBoolean(RESTART_SCAN_REQUEST, true)
+        }
+    }
+
+    internal fun resumeScanAfterFullExit(context: Context) {
+        if (!shouldResumeScanAfterFullExit(context)) return
+        context.getPreferences().edit().remove(RESTART_SCAN_REQUEST).apply()
+        reset()
+        symptom = HelpSymptom.ScanZero
+        runChecks(context, afterFullExit = true)
+    }
     private const val TAG = "Help"
     private const val MAX_CHAT_TEXT = 3500
     private const val MAX_CAPTION = 1000
@@ -90,6 +108,8 @@ object HelpSession {
         private set
     var scoreAfterFix by mutableStateOf<HelpScore?>(null)
         private set
+    private var initialYoutubeMeasure: String? = null
+    private var lastYoutubeStepMeasure: String? = null
     private var telegramBaseline: TgProxyStatsSample? = null
     private val triedStrategies = mutableSetOf<String>()
     private var loggingWasOff = false
@@ -124,6 +144,8 @@ object HelpSession {
         fixSnapshot = null
         scoreBeforeFix = null
         scoreAfterFix = null
+        initialYoutubeMeasure = null
+        lastYoutubeStepMeasure = null
         telegramBaseline = null
         triedStrategies.clear()
         HelpActions.resetDnsChoice()
@@ -159,7 +181,7 @@ object HelpSession {
         }
     }
 
-    fun runChecks(context: Context) {
+    fun runChecks(context: Context, afterFullExit: Boolean = false) {
         val chosen = symptom ?: return
         stage = HelpStage.Checking
         errorText = null
@@ -173,14 +195,21 @@ object HelpSession {
             }
             appContext = app
             telegramBaseline = HelpMeasure.telegramSample()
-            baseline = if (HelpMeasure.kindFor(chosen, collected) == HelpMeasureKind.TelegramTraffic) null else try {
+            baseline = if (afterFullExit || HelpMeasure.kindFor(chosen, collected) == HelpMeasureKind.TelegramTraffic) null else try {
                 HelpMeasure.measure(app, chosen, collected, telegramBaseline)
             } catch (e: Exception) {
                 null
             }
+            if (chosen == HelpSymptom.YoutubeDown && initialYoutubeMeasure == null) {
+                initialYoutubeMeasure = baseline?.text
+            }
             facts = if (baseline != null) collected.copy(currentProbe = null) else collected
             rebuildFindings()
-            queue = if (chosen == HelpSymptom.ScanZero && baseline?.success == true) emptyList() else HelpPlanner.fixes(chosen, collected)
+            queue = when {
+                afterFullExit -> listOf(HelpFix.RescanNetwork)
+                chosen == HelpSymptom.ScanZero && baseline?.success == true -> listOf(HelpFix.RestartNetFix)
+                else -> HelpPlanner.fixes(chosen, collected)
+            }
             index = 0
             Log.i(TAG, "Помощник: замер ${baseline?.text}; найдено ${findings.joinToString(" | ") { it.text }}; план: ${queue.joinToString { it.name }}")
             stage = if (queue.isEmpty()) HelpStage.Done else HelpStage.Fix
@@ -259,6 +288,10 @@ object HelpSession {
         notice = null
         autoCheck = null
         waitingForUser = false
+        if (fix == HelpFix.RestartNetFix) {
+            com.rupleide.netfix.data.settingsSectionRequestGlobal = 8
+            return
+        }
         if (fix.role == HelpFixRole.Advice) {
             record(context, fix, HelpAnswer.Skipped, "показан совет")
             next()
@@ -334,6 +367,8 @@ object HelpSession {
         else -> "Пока не вижу изменения."
     }
 
+    private val askPersonOnly = setOf(HelpFix.VideoWithoutQuic)
+
     private suspend fun evaluate(app: Context, fix: HelpFix) {
         val currentSymptom = symptom ?: return
         if (currentSymptom == HelpSymptom.WontStart && fix != HelpFix.StartBypass) HelpActions.startNetFix(app)
@@ -344,6 +379,10 @@ object HelpSession {
             return
         }
         HelpActions.awaitBypassSettled(app)
+        if (fix in askPersonOnly) {
+            decide(app, fix, null)
+            return
+        }
         val score = try {
             HelpMeasure.measure(app, currentSymptom, facts, telegramBaseline)
         } catch (e: Exception) {
@@ -355,6 +394,9 @@ object HelpSession {
     private suspend fun decide(app: Context, fix: HelpFix, score: HelpScore?) {
         val currentSymptom = symptom ?: return
         scoreAfterFix = score
+        if (currentSymptom == HelpSymptom.YoutubeDown && score != null) {
+            lastYoutubeStepMeasure = score.text
+        }
         waitingForUser = false
         val before = scoreBeforeFix
         if (score == null) {
@@ -362,6 +404,10 @@ object HelpSession {
             return
         }
         autoCheck = HelpAutoCheck(score.success, score.text)
+        if (score.needsPlaybackCheck) {
+            stage = HelpStage.Verify
+            return
+        }
         val improved = before == null || score.value > before.value
         val worse = before != null && score.value < before.value
         val askPersonOnTv = facts?.isTv == true && fix.role == HelpFixRole.Change && !worse
@@ -423,6 +469,10 @@ object HelpSession {
                 }
                 val kind = HelpMeasure.kindFor(currentSymptom, facts)
                 HelpActions.awaitBypassSettled(app)
+                if (fix in askPersonOnly) {
+                    decide(app, fix, null)
+                    return@launch
+                }
                 val score = HelpMeasure.measure(app, currentSymptom, facts, telegramBaseline)
                 if (kind == HelpMeasureKind.TelegramTraffic && score != null && !score.success) {
                     autoCheck = HelpAutoCheck(false, "${score.text}. Откройте Telegram, подождите 10 секунд и вернитесь.")
@@ -612,6 +662,7 @@ object HelpSession {
         append("Проблема: ${symptom?.title ?: "не выбрана"}\n")
         facts?.targetLabel?.let { append("Приложение: $it (${facts?.targetPackage})\n") }
         if (userNote.isNotBlank()) append("Словами пользователя: ${userNote.trim()}\n")
+        appendYoutubeMeasure()
         if (findings.isNotEmpty()) {
             append("Проверки:\n")
             findings.forEach { append("  [${it.level.name}] ${it.text}\n") }
@@ -631,6 +682,12 @@ object HelpSession {
 
     fun shareText(): String =
         "NetFix Mobile ${BuildConfig.VERSION_NAME}, подробный отчёт помощника: ${symptom?.title ?: "другая проблема"}"
+
+    private fun StringBuilder.appendYoutubeMeasure() {
+        if (symptom == HelpSymptom.YoutubeDown) {
+            append(youtubeReportMeasures(initialYoutubeMeasure, lastYoutubeStepMeasure))
+        }
+    }
 
     fun chatText(): String {
         val text = buildString {
@@ -653,7 +710,7 @@ object HelpSession {
         return com.rupleide.netfix.core.debug.DiagnosticMasker.mask(text).take(MAX_CHAT_TEXT)
     }
 
-    private val errorMarkers = listOf("Exception", "Error", "ERROR", "Ошибка", "Не удалось", "failed", "Failed", "code -")
+    private val errorMarkers = listOf("Exception", "Error", "ERROR", "Ошибка", "Не удалось", "failed", "Failed", "code -", com.rupleide.netfix.core.debug.AppDebugManager.CORE_PROBLEM_MARK)
 
     fun supportText(context: Context): String {
         val app = context.applicationContext
@@ -677,6 +734,7 @@ object HelpSession {
             }
             append("Способ: «${com.rupleide.netfix.core.dpibypass.StrategyTestManager.getActiveStrategyName(app)}»\n")
             append("NetFix: ${if (com.rupleide.netfix.core.dpibypass.ServiceManager.isConnected) "включён" else "выключен"}, прокси Telegram: ${if (com.rupleide.netfix.core.tgproxy.TgProxyController.isRunning) "включён" else "выключен"}\n")
+            appendYoutubeMeasure()
             val problems = findings.filter { it.level != HelpLevel.Ok }
             if (problems.isNotEmpty()) {
                 append("\nНашёл:\n")

@@ -11,20 +11,28 @@ import com.rupleide.netfix.core.dpibypass.ByeDpiVpnService
 import com.rupleide.netfix.core.dpibypass.NetworkKind
 import com.rupleide.netfix.core.dpibypass.ProxyPortResolver
 import com.rupleide.netfix.core.dpibypass.StrategyTestManager
+import com.rupleide.netfix.core.dpibypass.StreamChunkProbe
+import com.rupleide.netfix.core.dpibypass.StreamProbeResult
 import com.rupleide.netfix.core.dpibypass.getPreferences
 import com.rupleide.netfix.core.tgproxy.NativeProxy
 import com.rupleide.netfix.core.tgproxy.TgProxyController
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Proxy
 
 object DiagnosticReport {
     const val FILE_NAME = "NetFix_Diagnostic_Report.txt"
     private const val MAX_ERROR_LINES = 100
+    private const val MAX_JOURNAL_LINES = 8_000
     private const val MAX_SCAN_ROWS = 5
     private const val PORT_PROBE_TIMEOUT_MS = 300
     private val extraPorts = listOf(1082)
     private val errorMarkers = listOf("Exception", "Error", "ERROR", "Ошибка", "Не удалось", "failed", "Failed", "code -")
 
-    fun build(context: Context, helpSection: String? = null): String {
+    private const val VIDEO_PROBE_TIMEOUT_MS = 6_000
+    private const val VIDEO_PROBE_BUDGET_MS = 20_000L
+
+    fun build(context: Context, helpSection: String? = null, probeVideo: Boolean = false): String {
         val prefs = context.getPreferences()
         val sb = StringBuilder()
         sb.append("=== NetFix Mobile: диагностический отчёт ===\n")
@@ -36,7 +44,7 @@ object DiagnosticReport {
             sb.append('\n')
         }
 
-        sb.append(AppDebugManager.generateSystemInfoDump(context))
+        sb.append(AppDebugManager.generateSystemInfoDump(context, includeSelectedApps = true))
         sb.append('\n')
 
         sb.append("--- Сеть ---\n")
@@ -57,6 +65,11 @@ object DiagnosticReport {
         }
         sb.append('\n')
 
+        if (probeVideo) {
+            sb.append("\n--- Видео YouTube сейчас ---\n")
+            appendVideoProbe(context, sb)
+        }
+
         sb.append("\n--- Совместимость ---\n")
         sb.append("Сеть как в: v${CompatibilityManager.behaviorVersion(prefs)}${if (CompatibilityManager.isCustomized(prefs)) " (тонкая настройка)" else ""}\n")
         sb.append("DNS в туннеле: ${CompatibilityManager.tunnelDnsMode(prefs).storageValue}\n")
@@ -69,6 +82,9 @@ object DiagnosticReport {
 
         sb.append("\n--- Последние ошибки в логе ---\n")
         appendErrors(sb)
+
+        sb.append("\n--- Журнал целиком (последние $MAX_JOURNAL_LINES строк) ---\n")
+        appendJournal(sb)
 
         sb.append("=================================\n")
         return DiagnosticMasker.mask(sb.toString())
@@ -89,6 +105,91 @@ object DiagnosticReport {
         } catch (e: Exception) {
             sb.append("Сеть: ошибка определения\n")
         }
+    }
+
+    private class VideoProbeRun(val result: StreamProbeResult, val hosts: List<String>, val ms: Long)
+
+    private fun runVideoProbe(context: Context, proxy: Proxy, hosts: MutableList<String>): VideoProbeRun {
+        val prefs = context.getPreferences()
+        val started = System.currentTimeMillis()
+        val result = try {
+            StreamChunkProbe.probe(
+                proxy,
+                VIDEO_PROBE_TIMEOUT_MS,
+                { connection -> hosts.add(connection.url.host) },
+                {},
+                CompatibilityManager.scanSecureResolveEnabled(prefs),
+                CompatibilityManager.playerApiFallbackEnabled(prefs)
+            )
+        } catch (e: Exception) {
+            StreamProbeResult.failed(e.javaClass.simpleName)
+        }
+        return VideoProbeRun(result, hosts.toList().distinct(), System.currentTimeMillis() - started)
+    }
+
+    private fun runNodeDirect(bypassProxy: Proxy, hosts: MutableList<String>): VideoProbeRun {
+        val started = System.currentTimeMillis()
+        var reason: String? = null
+        val url = StreamChunkProbe.streamUrl(bypassProxy, VIDEO_PROBE_TIMEOUT_MS) { reason = it }
+            ?: return VideoProbeRun(StreamProbeResult.failed("ссылку на видео не получить даже через обход: ${reason ?: "без причины"}"), emptyList(), System.currentTimeMillis() - started)
+        hosts.add(java.net.URL(url).host)
+        val result = try {
+            StreamChunkProbe.download(url, Proxy.NO_PROXY, VIDEO_PROBE_TIMEOUT_MS, StreamChunkProbe.CHUNK_BYTES)
+        } catch (e: Exception) {
+            StreamProbeResult.failed(e.javaClass.simpleName)
+        }
+        return VideoProbeRun(result, hosts.toList().distinct(), System.currentTimeMillis() - started)
+    }
+
+    private fun describeVideoProbe(label: String, run: VideoProbeRun): String {
+        val r = run.result
+        val verdict = when {
+            r.loaded && r.viaFallback -> "загрузилось с запасного сервера, ${r.speedKbps} КБ/с, первый байт ${r.firstByteMs} мс"
+            r.loaded -> "загрузилось, ${r.speedKbps} КБ/с, первый байт ${r.firstByteMs} мс"
+            else -> "не загрузилось: ${r.failure ?: "без причины"}, получено ${r.bytes} байт" +
+                (r.fallbackBytes?.let { ", запасной сервер $it байт" } ?: "")
+        }
+        val nodes = run.hosts.filter { it.endsWith("googlevideo.com") }
+        val nodeLine = if (nodes.isEmpty()) "до серверов видео не дошло" else "серверы: ${nodes.joinToString()}"
+        return "$label: $verdict ($nodeLine, ${run.ms} мс)\n"
+    }
+
+    private fun appendVideoProbe(context: Context, sb: StringBuilder) {
+        val app = context.applicationContext
+        val port = com.rupleide.netfix.core.help.HelpProbes.liveProxyPort(app)
+        val bypassProxy = port?.let { Proxy(Proxy.Type.SOCKS, InetSocketAddress(TgProxyController.DEFAULT_BIND_IP, it)) }
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(2) { runnable ->
+            Thread(runnable, "diag-video").apply { isDaemon = true }
+        }
+        val directHosts = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val bypassHosts = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val started = System.currentTimeMillis()
+        val direct = executor.submit<VideoProbeRun> {
+            if (bypassProxy == null) runVideoProbe(app, Proxy.NO_PROXY, directHosts)
+            else runNodeDirect(bypassProxy, directHosts)
+        }
+        val viaBypass = bypassProxy?.let { proxy -> executor.submit<VideoProbeRun> { runVideoProbe(app, proxy, bypassHosts) } }
+        executor.shutdown()
+
+        fun await(future: java.util.concurrent.Future<VideoProbeRun>, hosts: List<String>): VideoProbeRun {
+            val left = VIDEO_PROBE_BUDGET_MS - (System.currentTimeMillis() - started)
+            return try {
+                future.get(left.coerceAtLeast(1L), java.util.concurrent.TimeUnit.MILLISECONDS)
+            } catch (_: java.util.concurrent.TimeoutException) {
+                future.cancel(true)
+                VideoProbeRun(StreamProbeResult.failed("не уложилось в ${VIDEO_PROBE_BUDGET_MS / 1000} с"), hosts.toList().distinct(), VIDEO_PROBE_BUDGET_MS)
+            } catch (e: Exception) {
+                VideoProbeRun(StreamProbeResult.failed(e.javaClass.simpleName), hosts.toList().distinct(), System.currentTimeMillis() - started)
+            }
+        }
+
+        sb.append(describeVideoProbe(if (bypassProxy == null) "Без обхода" else "Сервер видео без обхода", await(direct, directHosts)))
+        if (viaBypass == null) {
+            sb.append("Через обход: обход выключен, не проверялось\n")
+        } else {
+            sb.append(describeVideoProbe("Через обход", await(viaBypass, bypassHosts)))
+        }
+        executor.shutdownNow()
     }
 
     private fun appendScan(sb: StringBuilder) {
@@ -124,9 +225,18 @@ object DiagnosticReport {
         if (lines.isEmpty()) sb.append("Ошибок нет\n") else lines.forEach { sb.append(it).append('\n') }
     }
 
+    private fun appendJournal(sb: StringBuilder) {
+        if (!AppDebugManager.isLoggingEnabled()) {
+            sb.append("Запись логов выключена\n")
+            return
+        }
+        val lines = AppDebugManager.getLogs().take(MAX_JOURNAL_LINES).reversed()
+        if (lines.isEmpty()) sb.append("Журнал пуст\n") else lines.forEach { sb.append(it).append('\n') }
+    }
+
     fun shareOrSave(context: Context): String? {
         val file = File(context.cacheDir, FILE_NAME)
-        file.writeText(build(context))
+        file.writeText(build(context, probeVideo = true))
         val canShare = com.rupleide.netfix.core.help.HelpReport.canShare(context)
         if (canShare) {
             try {

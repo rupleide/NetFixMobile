@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -122,8 +123,9 @@ fun NetFixEditStrategySheet(
 
     val saveFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(visible) {
-        if (visible && isTv) {
+    val keyNavigation = androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard
+    LaunchedEffect(visible, keyNavigation) {
+        if (visible && (isTv || keyNavigation)) {
             kotlinx.coroutines.delay(150)
             try {
                 saveFocusRequester.requestFocus()
@@ -404,18 +406,29 @@ private fun StrategyCommandField(
         singleLine = false,
         readOnly = true,
         trailingIcon = {
-            androidx.compose.material3.IconButton(
-                onClick = {
-                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("NetFix strategy", commandText))
-                    android.widget.Toast.makeText(context, "Конфиг скопирован", android.widget.Toast.LENGTH_SHORT).show()
+            androidx.compose.foundation.layout.Row {
+                androidx.compose.material3.IconButton(
+                    onClick = { shareStrategy(context, null, commandText) }
+                ) {
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Default.Share,
+                        contentDescription = "Поделиться способом",
+                        tint = EditTextSecondary
+                    )
                 }
-            ) {
-                Icon(
-                    imageVector = androidx.compose.material.icons.Icons.Default.ContentCopy,
-                    contentDescription = "Скопировать конфиг",
-                    tint = EditTextSecondary
-                )
+                androidx.compose.material3.IconButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("NetFix strategy", commandText))
+                        android.widget.Toast.makeText(context, "Конфиг скопирован", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Default.ContentCopy,
+                        contentDescription = "Скопировать конфиг",
+                        tint = EditTextSecondary
+                    )
+                }
             }
         },
         modifier = Modifier.fillMaxWidth()

@@ -39,8 +39,7 @@ object DiagnosticMasker {
         val lower = value.lowercase()
         val looksLikeAddress = lower.contains("::") || lower.count { it == ':' } >= 5
         if (!looksLikeAddress) return false
-        if (lower == "::1" || lower == "::") return false
-        if (lower.startsWith("fe80") || lower.startsWith("fc") || lower.startsWith("fd")) return false
+        if (lower == "::1" || lower == "::" || lower == "fe80::1") return false
         return true
     }
 }

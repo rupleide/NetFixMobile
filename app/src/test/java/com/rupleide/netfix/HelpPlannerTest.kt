@@ -225,7 +225,7 @@ class HelpPlannerTest {
     @Test
     fun scanZeroRescansOnlyAfterFixingACause() {
         val plan = HelpPlanner.fixes(HelpSymptom.ScanZero, HelpFacts(privateDnsActive = true, systemDnsWorks = false, privateDnsHost = "dot.xbox-dns.ru", discordCheckOn = false))
-        assertEquals(listOf(HelpFix.DisablePrivateDns, HelpFix.RescanNetwork), plan.take(2))
+        assertEquals(listOf(HelpFix.DisablePrivateDns, HelpFix.RestartNetFix, HelpFix.RescanNetwork), plan.take(3))
         val withDiscord = HelpPlanner.fixes(HelpSymptom.ScanZero, HelpFacts(privateDnsActive = true, systemDnsWorks = false, privateDnsHost = "dot.xbox-dns.ru"))
         assertEquals(listOf(HelpFix.DisablePrivateDns, HelpFix.DiscordNotNeeded), withDiscord.take(2))
     }
@@ -342,5 +342,18 @@ class HelpPlannerTest {
         val upToDate = HelpPlanner.fixes(HelpSymptom.TelegramNoConnect, HelpFacts())
         assertFalse(HelpFix.TgNewMethods in upToDate)
         assertFalse(HelpFix.TgDcAuto in upToDate)
+    }
+
+    @Test
+    fun restartNetFixStepOnlyInScanZero() {
+        val facts = HelpFacts()
+        val plan = HelpPlanner.fixes(HelpSymptom.ScanZero, facts)
+        assertTrue(HelpFix.RestartNetFix in plan)
+        val withRescan = HelpPlanner.fixes(HelpSymptom.ScanZero, HelpFacts(behaviorLatest = false, discordCheckOn = false))
+        assertTrue(HelpFix.RescanNetwork in withRescan)
+        assertTrue(withRescan.indexOf(HelpFix.RestartNetFix) < withRescan.indexOf(HelpFix.RescanNetwork))
+        HelpSymptom.entries.filter { it != HelpSymptom.ScanZero }.forEach { symptom ->
+            assertFalse(symptom.name, HelpFix.RestartNetFix in HelpPlanner.fixes(symptom, facts))
+        }
     }
 }

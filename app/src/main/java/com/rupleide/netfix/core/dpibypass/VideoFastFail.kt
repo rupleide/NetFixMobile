@@ -11,7 +11,7 @@ object VideoFastFail {
 
     fun extraArgs(context: Context, strategyArgs: Array<String>): List<String> {
         if (!CompatibilityManager.videoFastFailEnabled(context.getPreferences())) return emptyList()
-        return argsFor(strategyArgs, isMobileNetwork(context))
+        return argsFor(strategyArgs, isMobileNetworkNow(context))
     }
 
     const val QUIC_GIVEUP_MS = "400"
@@ -24,7 +24,7 @@ object VideoFastFail {
         return listOf("-T", "$seconds:0:3:1", "--keep-timeout-suffix", VIDEO_HOST_SUFFIX) + quicArgs
     }
 
-    private fun isMobileNetwork(context: Context): Boolean = runCatching {
+    fun isMobileNetworkNow(context: Context): Boolean = runCatching {
         val manager = context.getSystemService(ConnectivityManager::class.java)
         manager.allNetworks
             .mapNotNull { manager.getNetworkCapabilities(it) }

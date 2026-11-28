@@ -88,7 +88,37 @@ class CompatV104ParityTest {
         val prefs = userWhoKeptV104(isTv = true)
         CompatibilityManager.enableEverythingNew(prefs)
         assertEquals(emptyList<String>(), CompatibilityManager.tunnelDnsServers(prefs, false))
-        assertEquals(StrategyTester.YOUTUBE_VIDEO_STRATEGIES + StrategyTester.defaultStrategies, StrategyTester.scanStrategies(prefs))
+        assertEquals(
+            StrategyTester.YOUTUBE_VIDEO_STRATEGIES + StrategyTester.COMMUNITY_STRATEGIES + StrategyTester.defaultStrategies,
+            StrategyTester.scanStrategies(prefs)
+        )
         assertFalse(StrategyTester.discordCheckEnabled(prefs))
+    }
+
+    @Test
+    fun communityStrategiesStayOutOfV106() {
+        val prefs = userWhoKeptV104()
+        CompatibilityManager.setBehaviorVersion(prefs, "1.0.6")
+        assertEquals(StrategyTester.YOUTUBE_VIDEO_STRATEGIES + StrategyTester.defaultStrategies, StrategyTester.scanStrategies(prefs))
+    }
+
+    @Test
+    fun noDpiTubeStaysInVpnBefore107() {
+        val withNoDpiTube = setOf("com.youtube.commensal", "org.telegram.messenger")
+        val old = userWhoKeptV104()
+        CompatibilityManager.setBehaviorVersion(old, "1.0.6")
+        assertEquals(emptySet<String>(), CompatibilityManager.vpnExcludedApps(old))
+        assertEquals(withNoDpiTube, CompatibilityManager.vpnAppsFor(old, withNoDpiTube))
+        val current = userWhoKeptV104()
+        CompatibilityManager.enableEverythingNew(current)
+        assertEquals(CompatibilityManager.NODPITUBE_PACKAGES, CompatibilityManager.vpnExcludedApps(current))
+        assertEquals(setOf("org.telegram.messenger"), CompatibilityManager.vpnAppsFor(current, withNoDpiTube))
+    }
+
+    @Test
+    fun communityHostListStaysOneArgument() {
+        val args = com.rupleide.netfix.core.dpibypass.shellSplit(StrategyTester.COMMUNITY_STRATEGIES[1])
+        assertTrue(":ggpht.com googlevideo.com youtube.com youtu.be ytimg.com" in args)
+        assertTrue(":googleapis.com" in args)
     }
 }

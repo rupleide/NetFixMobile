@@ -31,7 +31,8 @@ object HelpSnapshot {
         CompatibilityManager.KEY_TUNNEL_DNS_MODE,
         CompatibilityManager.KEY_TUNNEL_DNS_CUSTOM,
         CompatibilityManager.KEY_TUNNEL_DNS_NAME,
-        LEGACY_COMPAT_PROFILE_KEY
+        LEGACY_COMPAT_PROFILE_KEY,
+        com.rupleide.netfix.core.dpibypass.VideoNoQuic.KEY
     ) + CompatFeature.entries.map { it.storageKey } + com.rupleide.netfix.core.dpibypass.CloudflareUnfreeze.KEY_RECORDS
 
     val TG_PROXY_KEYS: Set<String> = setOf(

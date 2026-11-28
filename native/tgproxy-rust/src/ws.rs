@@ -20,6 +20,7 @@ use tokio_rustls::TlsConnector;
 // WS opcodes
 // ---------------------------------------------------------------------------
 
+pub const OP_CONTINUATION: u8 = 0x0;
 pub const OP_TEXT: u8 = 0x1;
 pub const OP_BINARY: u8 = 0x2;
 pub const OP_CLOSE: u8 = 0x8;
@@ -270,6 +271,12 @@ impl RawWebSocket {
                 }
                 OP_PONG => continue,
                 OP_TEXT | OP_BINARY => return Ok(payload),
+                OP_CONTINUATION if continuation_frames_enabled() => {
+                    if payload.is_empty() {
+                        continue;
+                    }
+                    return Ok(payload);
+                }
                 _ => {}
             }
         }
@@ -286,6 +293,41 @@ impl RawWebSocket {
         let frame = build_frame(OP_CLOSE, &[], true);
         let _ = self.write_frame(&frame, WS_CONTROL_TIMEOUT).await;
         // Skipping writer.shutdown().await to avoid hanging on dead connections
+    }
+
+    pub async fn probe_alive(&self, wait: Duration) -> bool {
+        if self.send_ping().await.is_err() {
+            return false;
+        }
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                self.closed.store(true, Ordering::Relaxed);
+                return false;
+            }
+            let frame = {
+                let mut reader = self.reader.lock().await;
+                match tokio::time::timeout(left, read_frame_locked(&mut reader)).await {
+                    Ok(Ok(v)) => v,
+                    _ => {
+                        self.closed.store(true, Ordering::Relaxed);
+                        return false;
+                    }
+                }
+            };
+            match frame.0 {
+                OP_PONG => return true,
+                OP_PING => {
+                    let pong = build_frame(OP_PONG, &frame.1, true);
+                    let _ = self.write_frame(&pong, WS_CONTROL_TIMEOUT).await;
+                }
+                _ => {
+                    self.closed.store(true, Ordering::Relaxed);
+                    return false;
+                }
+            }
+        }
     }
 
     // recv с дедлайном чтения (для bridge).
@@ -333,6 +375,12 @@ impl RawWebSocket {
                 }
                 OP_PONG => continue,
                 OP_TEXT | OP_BINARY => return Ok(payload),
+                OP_CONTINUATION if continuation_frames_enabled() => {
+                    if payload.is_empty() {
+                        continue;
+                    }
+                    return Ok(payload);
+                }
                 _ => continue,
             }
         }
@@ -743,4 +791,40 @@ pub async fn connect_one_ws(ip: &str, domains: &[String]) -> Option<RawWebSocket
         }
     }
     None
+}
+
+fn continuation_frames_enabled() -> bool {
+    crate::proxy::cf_first()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn fragmented_frames_are_delivered_in_full() {
+        crate::cffront::set_direct_fast_fail(true);
+        crate::config::TG_CF_FIRST.store(true, Ordering::Relaxed);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.write_all(&[0x02, 0x03, b'a', b'b', b'c']).await.unwrap();
+            socket.write_all(&[0x80, 0x03, b'd', b'e', b'f']).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let (read_half, write_half) = tokio::io::split(Box::new(stream) as WsStream);
+        let ws = RawWebSocket {
+            reader: tokio::sync::Mutex::new(BufReader::with_capacity(4096, read_half)),
+            writer: tokio::sync::Mutex::new(write_half),
+            closed: AtomicBool::new(false),
+        };
+        let mut got = Vec::new();
+        while got.len() < 6 {
+            got.extend(ws.recv_with_timeout(Duration::from_secs(1)).await.unwrap());
+        }
+        assert_eq!(got, b"abcdef");
+        server.await.unwrap();
+    }
 }

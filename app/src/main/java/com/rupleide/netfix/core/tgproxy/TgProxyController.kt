@@ -6,6 +6,7 @@ import com.rupleide.netfix.core.debug.AppDebugManager as Log
 import com.rupleide.netfix.core.dpibypass.ByeDpiVpnService
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 
@@ -35,6 +36,22 @@ object TgProxyController {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
+    private const val STABLE_SECRET_SALT = "netfix-tgproxy-secret:"
+    private const val BROKEN_ANDROID_ID = "9774d56d682e549c"
+
+    fun stableSecretFor(androidId: String?): String? {
+        val id = androidId?.trim()?.lowercase()
+        if (id.isNullOrEmpty() || id == BROKEN_ANDROID_ID || id.all { it == '0' }) return null
+        val digest = MessageDigest.getInstance("SHA-256").digest((STABLE_SECRET_SALT + id).toByteArray(Charsets.UTF_8))
+        return digest.copyOf(16).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun androidId(context: Context): String? = try {
+        android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
+    } catch (_: Exception) {
+        null
+    }
+
     private fun getSharedPrefs(context: Context) =
         context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
 
@@ -42,7 +59,7 @@ object TgProxyController {
         val prefs = getSharedPrefs(context)
         var secret = prefs.getString("secret_key", "") ?: ""
         if (secret.isEmpty()) {
-            secret = generateSecret()
+            secret = stableSecretFor(androidId(context)) ?: generateSecret()
             prefs.edit().putString("secret_key", secret).apply()
         }
         return secret
@@ -482,6 +499,36 @@ object TgProxyController {
         Log.i("TgProxyController", "Перезапуск TG-прокси с новыми настройками")
         stop()
         startAsync(context.applicationContext, onSuccess = { onDone(true) }, onError = { onDone(false) })
+    }
+
+    fun reconnectFresh(context: Context, onDone: (Boolean) -> Unit = {}) {
+        if (!isRunning) {
+            onDone(false)
+            return
+        }
+        val appContext = context.applicationContext
+        Log.i("TgProxyController", "Переподключение TG-прокси: забываю запомненные пути и перезапускаю ядро")
+        synchronized(recoveryPlanner) { recoveryPlanner.onNetworkChanged() }
+        nativeExecutor.execute {
+            val ok = try {
+                NativeProxy.stopProxy()
+                NativeProxy.forgetCfFront()
+                TgCfFront.apply(appContext)
+                val code = NativeProxy.startProxy(
+                    DEFAULT_BIND_IP,
+                    getPort(appContext),
+                    effectiveDcIps(appContext),
+                    getOrGenerateSecret(appContext),
+                    1
+                )
+                Log.i("TgProxyController", "Переподключение TG-прокси вернуло код $code")
+                code == 0
+            } catch (e: Throwable) {
+                Log.e("TgProxyController", "Не удалось переподключить TG-прокси", e)
+                false
+            }
+            onDone(ok)
+        }
     }
 
     fun stop() {

@@ -8,7 +8,7 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -19,6 +19,579 @@ use tokio_util::sync::CancellationToken;
 // ---------------------------------------------------------------------------
 // Target resolution
 // ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub struct SessionInfo {
+    pub id: u64,
+    pub started: std::time::Instant,
+    pub handshake_at: Option<std::time::Instant>,
+}
+
+tokio::task_local! {
+    static SESSION: std::cell::Cell<SessionInfo>;
+}
+
+static NEXT_SESSION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn new_session() -> std::cell::Cell<SessionInfo> {
+    std::cell::Cell::new(SessionInfo {
+        id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+        started: std::time::Instant::now(),
+        handshake_at: None,
+    })
+}
+
+fn current_session() -> Option<SessionInfo> {
+    SESSION.try_with(|cell| cell.get()).ok()
+}
+
+fn mark_handshake_received() -> Option<Duration> {
+    SESSION
+        .try_with(|cell| {
+            let mut info = cell.get();
+            let now = std::time::Instant::now();
+            info.handshake_at = Some(now);
+            cell.set(info);
+            now - info.started
+        })
+        .ok()
+}
+
+pub fn session_tag() -> String {
+    current_session()
+        .map(|info| {
+            let since = info.handshake_at.unwrap_or(info.started);
+            format!("#{} +{}мс", info.id, since.elapsed().as_millis())
+        })
+        .unwrap_or_else(|| "#фон".to_string())
+}
+
+const SLOW_FIRST_REPLY_MS: u128 = 1500;
+const POOL_PROBE_AFTER_IDLE_SECS: i64 = 10;
+const POOL_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+const MEDIA_PATH_STICKY: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MediaPath {
+    Direct,
+    Cloudflare,
+}
+
+static MEDIA_PATHS: Lazy<parking_lot::RwLock<HashMap<i32, (MediaPath, std::time::Instant)>>> =
+    Lazy::new(|| parking_lot::RwLock::new(HashMap::new()));
+
+const DIRECT_REJECTED_HOLD: Duration = Duration::from_secs(3600);
+
+static DIRECT_REJECTED: Lazy<parking_lot::RwLock<HashMap<i32, std::time::Instant>>> =
+    Lazy::new(|| parking_lot::RwLock::new(HashMap::new()));
+
+pub(crate) fn cf_first() -> bool {
+    crate::cffront::direct_fast_fail() && TG_CF_FIRST.load(Ordering::Relaxed)
+}
+
+fn cf_failover() -> bool {
+    crate::cffront::direct_fast_fail() && TG_CF_FAILOVER.load(Ordering::Relaxed)
+}
+
+fn cf_priority_active() -> bool {
+    cf_first()
+        && CFPROXY_PRIORITY.load(Ordering::Relaxed)
+        && CFPROXY_ENABLED.load(Ordering::Relaxed)
+}
+
+fn direct_rejected(dc: i32) -> bool {
+    if !cf_first() {
+        return false;
+    }
+    DIRECT_REJECTED
+        .read()
+        .get(&dc)
+        .map_or(false, |since| since.elapsed() < DIRECT_REJECTED_HOLD)
+}
+
+fn reject_direct(dc: i32, code: i32) {
+    if !cf_first() {
+        return;
+    }
+    let first = DIRECT_REJECTED
+        .write()
+        .insert(dc, std::time::Instant::now())
+        .map_or(true, |since| since.elapsed() >= DIRECT_REJECTED_HOLD);
+    if first {
+        lwarn!(
+            " DC{}: Telegram ответил {} на прямом пути, DC{} идёт через Cloudflare {} мин",
+            dc,
+            code,
+            dc,
+            DIRECT_REJECTED_HOLD.as_secs() / 60
+        );
+    }
+}
+
+fn avoid_direct(dc: i32) -> bool {
+    if cf_dead() {
+        return false;
+    }
+    cf_priority_active() || direct_rejected(dc)
+}
+
+pub fn forget_direct_rejections() {
+    DIRECT_REJECTED.write().clear();
+    CF_SILENT.lock().clear();
+    *CF_DEAD.lock() = CfDeadState { failures: 0, first: None, until: None };
+}
+
+const CF_DEAD_FAILURES: u32 = 2;
+const CF_DEAD_WINDOW: Duration = Duration::from_secs(60);
+const CF_DEAD_HOLD: Duration = Duration::from_secs(180);
+const CF_DEAD_DIRECT_TIMEOUT: f64 = 8.0;
+
+struct CfDeadState {
+    failures: u32,
+    first: Option<std::time::Instant>,
+    until: Option<std::time::Instant>,
+}
+
+static CF_DEAD: Lazy<parking_lot::Mutex<CfDeadState>> =
+    Lazy::new(|| parking_lot::Mutex::new(CfDeadState { failures: 0, first: None, until: None }));
+
+fn cf_dead() -> bool {
+    if !cf_failover() {
+        return false;
+    }
+    CF_DEAD.lock().until.map_or(false, |until| std::time::Instant::now() < until)
+}
+
+fn note_cf_all_failed() {
+    if !cf_failover() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let mut state = CF_DEAD.lock();
+    if state.until.map_or(false, |until| now < until) {
+        return;
+    }
+    if state.first.map_or(true, |first| now.duration_since(first) > CF_DEAD_WINDOW) {
+        state.failures = 0;
+        state.first = Some(now);
+    }
+    state.failures += 1;
+    if state.failures >= CF_DEAD_FAILURES {
+        state.until = Some(now + CF_DEAD_HOLD);
+        state.failures = 0;
+        state.first = None;
+        lwarn!(
+            " Cloudflare не отвечает ни на одном домене, Telegram идёт напрямую {} мин",
+            CF_DEAD_HOLD.as_secs() / 60
+        );
+    }
+}
+
+fn note_cf_alive() {
+    let mut state = CF_DEAD.lock();
+    state.failures = 0;
+    state.first = None;
+}
+
+fn note_cf_answered() {
+    let mut state = CF_DEAD.lock();
+    state.failures = 0;
+    state.first = None;
+    if state.until.take().is_some() {
+        linfo!(" Telegram снова отвечает через Cloudflare, возвращаю обычный порядок");
+    }
+}
+
+const EARLY_DIRECT_DELAY: Duration = Duration::from_millis(2000);
+
+enum EarlyPick {
+    Cf(RawWebSocket, String),
+    Direct(RawWebSocket, String),
+    Nothing,
+}
+
+async fn cf_with_early_direct(dc: i32, is_media: bool, cancel_token: &CancellationToken) -> (EarlyPick, bool) {
+    let direct_target = if cf_failover() && !direct_rejected(dc) {
+        resolve_configured_target(dc, is_media)
+    } else {
+        None
+    };
+    let cf = cfproxy_acquire_ws(dc, is_media, cancel_token);
+    tokio::pin!(cf);
+    let Some(target) = direct_target else {
+        return match cf.await {
+            Some((ws, domain)) => (EarlyPick::Cf(ws, domain), false),
+            None => (EarlyPick::Nothing, false),
+        };
+    };
+    let domains = ws_domains(dc, is_media);
+    let direct = async {
+        tokio::time::sleep(EARLY_DIRECT_DELAY).await;
+        ldebug!("Сеанс {}: Cloudflare молчит 2 с, параллельно пробую прямой путь", session_tag());
+        connect_direct_ws(&target, &domains, crate::cffront::DIRECT_FAST_TIMEOUT).await.0
+    };
+    tokio::pin!(direct);
+    let mut cf_done = false;
+    let mut direct_done = false;
+    loop {
+        tokio::select! {
+            picked = &mut cf, if !cf_done => {
+                cf_done = true;
+                if let Some((ws, domain)) = picked {
+                    return (EarlyPick::Cf(ws, domain), direct_done);
+                }
+                if direct_done {
+                    return (EarlyPick::Nothing, true);
+                }
+            }
+            picked = &mut direct, if !direct_done => {
+                direct_done = true;
+                if let Some(ws) = picked {
+                    crate::cffront::mark_direct_ok((dc, is_media_int(is_media)));
+                    return (EarlyPick::Direct(ws, target.clone()), true);
+                }
+                if cf_done {
+                    return (EarlyPick::Nothing, true);
+                }
+            }
+        }
+    }
+}
+
+const CF_SILENT_SESSIONS: u32 = 3;
+const CF_SILENT_WINDOW: Duration = Duration::from_secs(30);
+const CF_SILENT_HOLD: Duration = Duration::from_secs(300);
+
+struct CfSilence {
+    count: u32,
+    first: std::time::Instant,
+    until: Option<std::time::Instant>,
+}
+
+static CF_SILENT: Lazy<parking_lot::Mutex<HashMap<String, CfSilence>>> =
+    Lazy::new(|| parking_lot::Mutex::new(HashMap::new()));
+
+fn cf_silence_key(domain: &str) -> String {
+    domain.trim().trim_end_matches('.').to_lowercase()
+}
+
+fn cf_domain_silent(domain: &str) -> bool {
+    if !cf_failover() {
+        return false;
+    }
+    let key = cf_silence_key(domain);
+    CF_SILENT
+        .lock()
+        .get(&key)
+        .and_then(|state| state.until)
+        .map_or(false, |until| std::time::Instant::now() < until)
+}
+
+fn note_cf_silent_session(domain: &str) {
+    if !cf_failover() {
+        return;
+    }
+    let key = cf_silence_key(domain);
+    if key.is_empty() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let mut map = CF_SILENT.lock();
+    let state = map.entry(key.clone()).or_insert(CfSilence { count: 0, first: now, until: None });
+    if state.until.map_or(false, |until| now < until) {
+        return;
+    }
+    if now.duration_since(state.first) > CF_SILENT_WINDOW {
+        state.count = 0;
+        state.first = now;
+    }
+    state.count += 1;
+    if state.count >= CF_SILENT_SESSIONS {
+        state.until = Some(now + CF_SILENT_HOLD);
+        state.count = 0;
+        lwarn!(
+            " CF домен {} не отвечает ({} соединений без ответа), беру другой на {} мин",
+            key,
+            CF_SILENT_SESSIONS,
+            CF_SILENT_HOLD.as_secs() / 60
+        );
+    }
+}
+
+fn note_cf_reply(domain: &str) {
+    if !cf_failover() {
+        return;
+    }
+    note_cf_answered();
+    let key = cf_silence_key(domain);
+    let mut map = CF_SILENT.lock();
+    if map.get(&key).map_or(false, |state| state.until.is_none()) {
+        map.remove(&key);
+    }
+}
+
+fn remember_media_path(dc: i32, path: MediaPath) {
+    if !cf_first() {
+        return;
+    }
+    let mut paths = MEDIA_PATHS.write();
+    let changed = paths.get(&dc).map(|(known, _)| *known != path).unwrap_or(true);
+    paths.insert(dc, (path, std::time::Instant::now()));
+    if changed {
+        ldebug!(" DC{}m: медиа закреплены за путём {:?}", dc, path);
+    }
+}
+
+fn sticky_media_path(dc: i32) -> Option<MediaPath> {
+    if !cf_first() {
+        return None;
+    }
+    MEDIA_PATHS
+        .read()
+        .get(&dc)
+        .filter(|(_, at)| at.elapsed() < MEDIA_PATH_STICKY)
+        .map(|(path, _)| *path)
+}
+
+fn forget_media_path(dc: i32) {
+    MEDIA_PATHS.write().remove(&dc);
+}
+
+pub fn forget_media_paths() {
+    MEDIA_PATHS.write().clear();
+}
+
+fn session_started() -> Option<std::time::Instant> {
+    current_session().map(|info| info.handshake_at.unwrap_or(info.started))
+}
+
+fn transport_error_name(code: i32) -> &'static str {
+    match code {
+        -404 => "нет ключа авторизации",
+        -429 => "слишком много соединений",
+        -444 => "неверный DC",
+        _ => "ошибка",
+    }
+}
+
+fn seconds(duration: Duration) -> String {
+    format!("{:.1} с", duration.as_secs_f64())
+}
+
+pub struct SessionTrace {
+    tag: String,
+    close_reason: parking_lot::Mutex<Option<String>>,
+    path: &'static str,
+    dc: i32,
+    is_media: bool,
+    dst: String,
+    started: std::time::Instant,
+    bridge_started: std::time::Instant,
+    first_reply_at: parking_lot::Mutex<Option<std::time::Instant>>,
+    bytes_up: AtomicI64,
+    bytes_down: AtomicI64,
+    tg_error: AtomicI32,
+    reply_stream: parking_lot::Mutex<ReplyStreamScanner>,
+}
+
+const TELEGRAM_SHORT_PACKET_MAX: usize = 56;
+const REPLY_SCAN_LIMIT_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Default)]
+struct ReplyStreamScanner {
+    header: Vec<u8>,
+    payload_left: usize,
+    payload_head: Vec<u8>,
+    payload_is_short: bool,
+    scanned: u64,
+}
+
+impl ReplyStreamScanner {
+    fn feed(&mut self, mut data: &[u8], found: &mut Vec<i32>) {
+        if self.scanned > REPLY_SCAN_LIMIT_BYTES {
+            return;
+        }
+        self.scanned += data.len() as u64;
+        while !data.is_empty() {
+            if self.payload_left == 0 {
+                let need = 4 - self.header.len();
+                let take = need.min(data.len());
+                self.header.extend_from_slice(&data[..take]);
+                data = &data[take..];
+                if self.header.len() < 4 {
+                    return;
+                }
+                let raw = u32::from_le_bytes([self.header[0], self.header[1], self.header[2], self.header[3]]);
+                self.header.clear();
+                let length = (raw & 0x7fff_ffff) as usize;
+                if length == 0 || length > 16 * 1024 * 1024 {
+                    self.scanned = REPLY_SCAN_LIMIT_BYTES + 1;
+                    return;
+                }
+                self.payload_left = length;
+                self.payload_head.clear();
+                self.payload_is_short = length <= TELEGRAM_SHORT_PACKET_MAX;
+                continue;
+            }
+            let take = self.payload_left.min(data.len());
+            if self.payload_is_short && self.payload_head.len() < 4 {
+                let head_take = (4 - self.payload_head.len()).min(take);
+                self.payload_head.extend_from_slice(&data[..head_take]);
+            }
+            data = &data[take..];
+            self.payload_left -= take;
+            if self.payload_left == 0 && self.payload_is_short && self.payload_head.len() == 4 {
+                let code = i32::from_le_bytes([self.payload_head[0], self.payload_head[1], self.payload_head[2], self.payload_head[3]]);
+                if matches!(code, -404 | -429 | -444) {
+                    found.push(code);
+                }
+            }
+        }
+    }
+}
+
+impl SessionTrace {
+    fn new(path: &'static str, dc: i32, is_media: bool, dst: &str) -> Arc<Self> {
+        let now = std::time::Instant::now();
+        Arc::new(Self {
+            tag: current_session().map(|info| format!("#{}", info.id)).unwrap_or_else(|| "#?".to_string()),
+            close_reason: parking_lot::Mutex::new(None),
+            path,
+            dc,
+            is_media,
+            dst: dst.to_string(),
+            started: session_started().unwrap_or(now),
+            bridge_started: now,
+            first_reply_at: parking_lot::Mutex::new(None),
+            bytes_up: AtomicI64::new(0),
+            bytes_down: AtomicI64::new(0),
+            tg_error: AtomicI32::new(0),
+            reply_stream: parking_lot::Mutex::new(ReplyStreamScanner::default()),
+        })
+    }
+
+    fn label(&self) -> String {
+        format!("{} DC{}{} {} {}", self.tag, self.dc, media_tag(self.is_media), self.path, self.dst)
+    }
+
+    fn closed_by(&self, reason: String) {
+        let mut slot = self.close_reason.lock();
+        if slot.is_none() {
+            *slot = Some(reason);
+        }
+    }
+
+    fn on_up(&self, bytes: usize) {
+        self.bytes_up.fetch_add(bytes as i64, Ordering::Relaxed);
+    }
+
+    fn on_down(&self, plain: &[u8]) {
+        self.bytes_down.fetch_add(plain.len() as i64, Ordering::Relaxed);
+        let is_first_reply = {
+            let mut first = self.first_reply_at.lock();
+            let was_empty = first.is_none();
+            if was_empty {
+                *first = Some(std::time::Instant::now());
+            }
+            was_empty
+        };
+        let mut codes = Vec::new();
+        self.reply_stream.lock().feed(plain, &mut codes);
+        if is_first_reply && self.path == "cf" {
+            note_cf_reply(&self.dst);
+        }
+        if is_first_reply && codes.is_empty() && self.is_media {
+            match self.path {
+                "direct" => remember_media_path(self.dc, MediaPath::Direct),
+                "cf" => remember_media_path(self.dc, MediaPath::Cloudflare),
+                _ => {}
+            }
+        }
+        for code in codes {
+            self.tg_error.store(code, Ordering::Relaxed);
+            STATS.sessions_tg_error.fetch_add(1, Ordering::Relaxed);
+            if code == -444 {
+                STATS.sessions_tg_444.fetch_add(1, Ordering::Relaxed);
+            }
+            let when = if is_first_reply { "в первом ответе".to_string() } else { format!("через {} после начала", seconds(self.started.elapsed())) };
+            lwarn!(
+                "Сеанс {}: Telegram ответил {} ({}) {}, путь найден за {}",
+                self.label(),
+                code,
+                transport_error_name(code),
+                when,
+                seconds(self.bridge_started - self.started)
+            );
+            if self.is_media {
+                forget_media_path(self.dc);
+            }
+            if self.path == "direct" && (code == -404 || code == -444) {
+                reject_direct(self.dc, code);
+            }
+        }
+    }
+
+    fn finish(&self) {
+        let lived = self.started.elapsed();
+        let path_wait = self.bridge_started - self.started;
+        let up = self.bytes_up.load(Ordering::Relaxed);
+        let down = self.bytes_down.load(Ordering::Relaxed);
+        let first_reply = *self.first_reply_at.lock();
+        let reason = self.close_reason.lock().clone().unwrap_or_else(|| "не известно".to_string());
+        ldebug!(
+            "Сеанс {}: закрыт ({}), путь найден за {}, первый ответ {}, ↑{} ↓{}, длился {}",
+            self.label(),
+            reason,
+            seconds(path_wait),
+            first_reply.map(|at| seconds(at - self.started)).unwrap_or_else(|| "не пришёл".to_string()),
+            human_bytes(up),
+            human_bytes(down),
+            seconds(lived)
+        );
+        match first_reply {
+            None => {
+                STATS.sessions_empty.fetch_add(1, Ordering::Relaxed);
+                if self.path == "cf" && up > 0 {
+                    note_cf_silent_session(&self.dst);
+                }
+                lwarn!(
+                    "Сеанс {}: ответа от Telegram не было, путь найден за {}, отправлено {}, длился {}",
+                    self.label(),
+                    seconds(path_wait),
+                    human_bytes(up),
+                    seconds(lived)
+                );
+            }
+            Some(at) => {
+                let reply_after = at - self.started;
+                if reply_after.as_millis() > SLOW_FIRST_REPLY_MS {
+                    STATS.sessions_slow.fetch_add(1, Ordering::Relaxed);
+                    lwarn!(
+                        "Сеанс {}: первый ответ через {}, путь найден за {}, ↑{} ↓{}, длился {}",
+                        self.label(),
+                        seconds(reply_after),
+                        seconds(path_wait),
+                        human_bytes(up),
+                        human_bytes(down),
+                        seconds(lived)
+                    );
+                }
+            }
+        }
+    }
+}
+
+pub fn report_no_path(dc: i32, is_media: bool) {
+    let waited = session_started().map(|started| started.elapsed()).unwrap_or_default();
+    STATS.sessions_empty.fetch_add(1, Ordering::Relaxed);
+    lwarn!(
+        "Сеанс {} DC{}{}: ни один путь не открылся, клиент ждал {}",
+        session_tag(),
+        dc,
+        media_tag(is_media),
+        seconds(waited)
+    );
+}
 
 pub fn resolve_configured_target(dc: i32, is_media: bool) -> Option<String> {
     let map = DC_OPT.read();
@@ -138,16 +711,31 @@ impl WsPool {
         let now = now_unix();
 
         let mut ws: Option<RawWebSocket> = None;
-        {
-            let mut q = state.queue.lock().await;
-            loop {
-                match q.pop_front() {
-                    Some(entry) => {
-                        if is_pool_entry_usable(&entry, now) {
-                            ws = Some(entry.ws);
-                            STATS.pool_hits.fetch_add(1, Ordering::Relaxed);
-                            break;
-                        } else {
+        let probe_idle = cf_first();
+        loop {
+            let next = state.queue.lock().await.pop_front();
+            match next {
+                Some(entry) => {
+                    if !is_pool_entry_usable(&entry, now) || entry.ws.is_closed() {
+                        let e = entry;
+                        tokio::spawn(async move {
+                            e.ws.close().await;
+                        });
+                        continue;
+                    }
+                    let idle_secs = now - entry.created;
+                    if probe_idle && idle_secs >= POOL_PROBE_AFTER_IDLE_SECS {
+                        let probe_started = std::time::Instant::now();
+                        if !entry.ws.probe_alive(POOL_PROBE_TIMEOUT).await {
+                            STATS.pool_dead.fetch_add(1, Ordering::Relaxed);
+                            ldebug!(
+                                "Сеанс {}: соединение из пула DC{}{} молчит после {} с простоя, выбросил (ping {} мс)",
+                                session_tag(),
+                                dc,
+                                media_tag(is_media),
+                                idle_secs,
+                                probe_started.elapsed().as_millis()
+                            );
                             let e = entry;
                             tokio::spawn(async move {
                                 e.ws.close().await;
@@ -155,10 +743,13 @@ impl WsPool {
                             continue;
                         }
                     }
-                    None => {
-                        STATS.pool_misses.fetch_add(1, Ordering::Relaxed);
-                        break;
-                    }
+                    ws = Some(entry.ws);
+                    STATS.pool_hits.fetch_add(1, Ordering::Relaxed);
+                    break;
+                }
+                None => {
+                    STATS.pool_misses.fetch_add(1, Ordering::Relaxed);
+                    break;
                 }
             }
         }
@@ -250,6 +841,9 @@ impl WsPool {
             }
             for is_media in [false, true] {
                 if fast {
+                    if avoid_direct(*dc) {
+                        continue;
+                    }
                     let key = (*dc, is_media_int(is_media));
                     if DC_FAIL_UNTIL.read().get(&key).map_or(false, |until| now < *until) {
                         continue;
@@ -343,7 +937,9 @@ pub async fn bridge_ws(
     mut tg_enc: TrackedStream,
     mut tg_dec: TrackedStream,
     cancel_token: CancellationToken,
+    path: &'static str,
 ) {
+    let trace = SessionTrace::new(path, _dc, _is_media, &_dst);
     let ws = Arc::new(ws);
     let last_activity = Arc::new(Mutex::new(std::time::Instant::now()));
     let cancel = Arc::new(tokio::sync::Notify::new());
@@ -366,6 +962,7 @@ pub async fn bridge_ws(
                     let idle = la_ping.lock().await.elapsed();
                     if idle > BRIDGE_PING_INTERVAL {
                         if ws_ping.send_ping().await.is_err() {
+                            ldebug!(" ping серверу не прошёл");
                             cancel_ping.notify_waiters();
                             return;
                         }
@@ -380,16 +977,18 @@ pub async fn bridge_ws(
     let la_up = last_activity.clone();
     let cancel_up = cancel.clone();
     let cancel_token_up = cancel_token.clone();
+    let trace_up = trace.clone();
     let up_task = tokio::spawn(async move {
         let mut buf = vec![0u8; WS_BRIDGE_CHUNK_SIZE];
         loop {
             let read_res = tokio::select! {
-                _ = cancel_token_up.cancelled() => break,
+                _ = cancel_token_up.cancelled() => { trace_up.closed_by("прокси остановлен".to_string()); break },
                 _ = cancel_up.notified() => break,
                 r = tokio::time::timeout(BRIDGE_READ_TIMEOUT, conn_read.read(&mut buf)) => r,
             };
             let n = match read_res {
                 Ok(Ok(0)) => {
+                    trace_up.closed_by("Telegram закрыл соединение".to_string());
                     // EOF: flush splitter tail
                     if let Some(sp) = splitter.as_mut() {
                         let tail = sp.flush();
@@ -407,12 +1006,13 @@ pub async fn bridge_ws(
                     break;
                 }
                 Ok(Ok(n)) => n,
-                Ok(Err(_)) => break,
-                Err(_) => break, // read timeout
+                Ok(Err(e)) => { trace_up.closed_by(format!("ошибка чтения от Telegram: {}", e)); break },
+                Err(_) => { trace_up.closed_by(format!("Telegram молчал {} с", BRIDGE_READ_TIMEOUT.as_secs())); break },
             };
 
             let chunk = &mut buf[..n];
             STATS.bytes_up.fetch_add(n as i64, Ordering::Relaxed);
+            trace_up.on_up(n);
             *la_up.lock().await = std::time::Instant::now();
 
             clt_dec.xor(chunk);
@@ -433,6 +1033,7 @@ pub async fn bridge_ws(
                 }
             };
             if send_err {
+                trace_up.closed_by("не удалось отправить серверу".to_string());
                 break;
             }
         }
@@ -444,24 +1045,27 @@ pub async fn bridge_ws(
     let la_down = last_activity.clone();
     let cancel_down = cancel.clone();
     let cancel_token_down = cancel_token.clone();
+    let trace_down = trace.clone();
     let down_task = tokio::spawn(async move {
         loop {
             let recv_res = tokio::select! {
-                _ = cancel_token_down.cancelled() => break,
+                _ = cancel_token_down.cancelled() => { trace_down.closed_by("прокси остановлен".to_string()); break },
                 _ = cancel_down.notified() => break,
                 r = ws_down.recv_with_timeout(BRIDGE_READ_TIMEOUT) => r,
             };
             let mut data = match recv_res {
                 Ok(d) => d,
-                Err(_) => break,
+                Err(e) => { trace_down.closed_by(format!("сервер: {:?}", e)); break },
             };
             let n = data.len();
             STATS.bytes_down.fetch_add(n as i64, Ordering::Relaxed);
             *la_down.lock().await = std::time::Instant::now();
 
             tg_dec.xor(&mut data);
+            trace_down.on_down(&data);
             clt_enc.xor(&mut data);
-            if conn_write.write_all(&data).await.is_err() {
+            if let Err(e) = conn_write.write_all(&data).await {
+                trace_down.closed_by(format!("не удалось отдать Telegram: {}", e));
                 break;
             }
         }
@@ -474,6 +1078,7 @@ pub async fn bridge_ws(
     ping_task.abort();
 
     ws.close().await;
+    trace.finish();
 }
 
 // ---------------------------------------------------------------------------
@@ -494,6 +1099,9 @@ pub async fn bridge_tcp(
     tg_dec: TrackedStream,
     cancel_token: CancellationToken,
 ) {
+    let trace = SessionTrace::new("tcp", _dc, _is_media, &_dst);
+    let trace_up = trace.clone();
+    let trace_down = trace.clone();
     let (mut c_read, mut c_write) = client.split();
     let (mut r_read, mut r_write) = remote.split();
 
@@ -515,13 +1123,15 @@ pub async fn bridge_tcp(
                 _ = cancel_token_up.cancelled() => break,
                 _ = cancel_up.notified() => break,
                 r = tokio::time::timeout(BRIDGE_READ_TIMEOUT, c_read.read(&mut buf)) => match r {
-                    Ok(Ok(0)) => break,
+                    Ok(Ok(0)) => { trace_up.closed_by("Telegram закрыл соединение".to_string()); break },
                     Ok(Ok(n)) => n,
-                    _ => break,
+                    Ok(Err(e)) => { trace_up.closed_by(format!("ошибка чтения от Telegram: {}", e)); break },
+                    Err(_) => { trace_up.closed_by("Telegram молчал".to_string()); break },
                 },
             };
             let chunk = &mut buf[..n];
             STATS.bytes_up.fetch_add(n as i64, Ordering::Relaxed);
+            trace_up.on_up(n);
             clt_dec_up.lock().await.xor(chunk);
             tg_enc_up.lock().await.xor(chunk);
             if r_write.write_all(chunk).await.is_err() {
@@ -542,14 +1152,16 @@ pub async fn bridge_tcp(
                 _ = cancel_token_down.cancelled() => break,
                 _ = cancel_down.notified() => break,
                 r = tokio::time::timeout(BRIDGE_READ_TIMEOUT, r_read.read(&mut buf)) => match r {
-                    Ok(Ok(0)) => break,
+                    Ok(Ok(0)) => { trace_down.closed_by("сервер закрыл соединение".to_string()); break },
                     Ok(Ok(n)) => n,
-                    _ => break,
+                    Ok(Err(e)) => { trace_down.closed_by(format!("ошибка чтения от сервера: {}", e)); break },
+                    Err(_) => { trace_down.closed_by("сервер молчал".to_string()); break },
                 },
             };
             let chunk = &mut buf[..n];
             STATS.bytes_down.fetch_add(n as i64, Ordering::Relaxed);
             tg_dec_down.lock().await.xor(chunk);
+            trace_down.on_down(chunk);
             clt_enc_down.lock().await.xor(chunk);
             if c_write.write_all(chunk).await.is_err() {
                 break;
@@ -560,6 +1172,7 @@ pub async fn bridge_tcp(
 
     tokio::join!(up, down);
     let _ = (clt_dec, clt_enc, tg_enc, tg_dec);
+    trace.finish();
 }
 
 // ---------------------------------------------------------------------------
@@ -655,7 +1268,7 @@ static CF_POOL_ROOT: Lazy<parking_lot::RwLock<CancellationToken>> =
     Lazy::new(|| parking_lot::RwLock::new(CancellationToken::new()));
 
 fn cf_entry_usable(e: &CfPoolEntry, now: i64) -> bool {
-    !e.ws.is_closed() && now - e.created <= CF_POOL_MAX_AGE_SECS
+    !e.ws.is_closed() && now - e.created <= CF_POOL_MAX_AGE_SECS && !cf_domain_silent(&e.domain)
 }
 
 fn close_in_background(sockets: Vec<RawWebSocket>) {
@@ -912,9 +1525,16 @@ async fn cfproxy_acquire_ws(
         return None;
     }
 
-    let ordered = crate::balancer::BALANCER.read().get_domains_for_dc(dc);
+    let mut ordered = crate::balancer::BALANCER.read().get_domains_for_dc(dc);
     if ordered.is_empty() {
         return None;
+    }
+    if cf_failover() {
+        let answering: Vec<String> = ordered.iter().filter(|d| !cf_domain_silent(d)).cloned().collect();
+        if !answering.is_empty() && answering.len() < ordered.len() {
+            ldebug!(" CF: пропускаю молчащие домены ({} из {})", ordered.len() - answering.len(), ordered.len());
+            ordered = answering;
+        }
     }
 
     let m_tag = media_tag(is_media);
@@ -978,10 +1598,14 @@ async fn cfproxy_acquire_ws(
                     linfo!(" CF домен для DC{} -> {}", dc, chosen_domain);
                 }
             }
+            note_cf_alive();
             Some((w, chosen_domain))
         }
         None => {
             lwarn!(" CF fallback DC{}{}: все CF домены недоступны", dc, m_tag);
+            if !cancel_token.is_cancelled() {
+                note_cf_all_failed();
+            }
             None
         }
     }
@@ -1013,24 +1637,61 @@ pub async fn do_fallback(
 
     let fallback_dst = resolve_fallback_target(dc, is_media);
     let use_cf = CFPROXY_ENABLED.load(Ordering::Relaxed);
+    let skip_dead_cf = use_cf && cf_dead();
+    if skip_dead_cf {
+        ldebug!("Сеанс {}: Cloudflare сейчас не отвечает, сразу прямой путь", session_tag());
+    }
 
-    if use_cf {
+    let mut direct_tried = false;
+    let mut early_direct: Option<(RawWebSocket, String)> = None;
+
+    if use_cf && !skip_dead_cf {
         cf_pool_mark_used(dc);
 
         let mut ready: Option<(RawWebSocket, String)> = None;
         while let Some((ws, domain)) = cf_pool_take(dc) {
             if ws.send(relay_init).await.is_ok() {
+                ldebug!("Сеанс {}: Cloudflare из пула ({})", session_tag(), domain);
                 ready = Some((ws, domain));
                 break;
             }
+            ldebug!("Сеанс {}: соединение Cloudflare из пула оказалось мёртвым ({})", session_tag(), domain);
             ws.close().await;
         }
         if ready.is_none() {
-            if let Some((ws, domain)) = cfproxy_acquire_ws(dc, is_media, &cancel_token).await {
-                if ws.send(relay_init).await.is_ok() {
-                    ready = Some((ws, domain));
-                } else {
-                    ws.close().await;
+            let acquire_started = std::time::Instant::now();
+            ldebug!("Сеанс {}: пул Cloudflare пуст, подключаюсь заново", session_tag());
+            let (picked, tried) = cf_with_early_direct(dc, is_media, &cancel_token).await;
+            direct_tried = tried;
+            match picked {
+                EarlyPick::Cf(ws, domain) => {
+                    if ws.send(relay_init).await.is_ok() {
+                        ldebug!(
+                            "Сеанс {}: Cloudflare открылся за {} мс ({})",
+                            session_tag(),
+                            acquire_started.elapsed().as_millis(),
+                            domain
+                        );
+                        ready = Some((ws, domain));
+                    } else {
+                        ldebug!("Сеанс {}: Cloudflare открылся, но отправить не вышло ({})", session_tag(), domain);
+                        ws.close().await;
+                    }
+                }
+                EarlyPick::Direct(ws, target) => {
+                    ldebug!(
+                        "Сеанс {}: прямой путь открылся раньше Cloudflare за {} мс",
+                        session_tag(),
+                        acquire_started.elapsed().as_millis()
+                    );
+                    early_direct = Some((ws, target));
+                }
+                EarlyPick::Nothing => {
+                    lwarn!(
+                        "Сеанс {}: Cloudflare не открылся за {} мс",
+                        session_tag(),
+                        acquire_started.elapsed().as_millis()
+                    );
                 }
             }
         }
@@ -1054,6 +1715,7 @@ pub async fn do_fallback(
                 tg_enc,
                 tg_dec,
                 cancel_token,
+                "cf",
             )
             .await;
             return true;
@@ -1061,8 +1723,74 @@ pub async fn do_fallback(
         // CF не дал ws — conn НЕ тронут, идём в TCP fallback ниже.
     }
 
+    if let Some((ws, target)) = early_direct {
+        if ws.send(relay_init).await.is_ok() {
+            STATS.connections_ws.fetch_add(1, Ordering::Relaxed);
+            linfo!(" DC{}{} подключен напрямую, Cloudflare не успел", dc, media_tag(is_media));
+            bridge_ws(
+                conn,
+                ws,
+                label,
+                dc,
+                target,
+                443,
+                is_media,
+                splitter,
+                clt_dec,
+                clt_enc,
+                tg_enc,
+                tg_dec,
+                cancel_token,
+                "direct",
+            )
+            .await;
+            return true;
+        }
+        ws.close().await;
+    }
+
+    let cf_down = cf_dead();
+    if cf_failover() && !direct_tried && (cf_down || !direct_rejected(dc)) {
+        if let Some(target) = resolve_configured_target(dc, is_media) {
+            let domains = ws_domains(dc, is_media);
+            ldebug!("Сеанс {}: Cloudflare не помог, пробую прямой путь", session_tag());
+            let direct_timeout = if cf_down { CF_DEAD_DIRECT_TIMEOUT } else { crate::cffront::DIRECT_FAST_TIMEOUT };
+            let (direct, _, _) = connect_direct_ws(&target, &domains, direct_timeout).await;
+            if let Some(ws) = direct {
+                if ws.send(relay_init).await.is_ok() {
+                    STATS.connections_ws.fetch_add(1, Ordering::Relaxed);
+                    crate::cffront::mark_direct_ok((dc, is_media_int(is_media)));
+                    linfo!(" DC{}{} подключен напрямую после Cloudflare", dc, media_tag(is_media));
+                    bridge_ws(
+                        conn,
+                        ws,
+                        label,
+                        dc,
+                        target,
+                        443,
+                        is_media,
+                        splitter,
+                        clt_dec,
+                        clt_enc,
+                        tg_enc,
+                        tg_dec,
+                        cancel_token,
+                        "direct",
+                    )
+                    .await;
+                    return true;
+                }
+                ws.close().await;
+            }
+        }
+    }
+
+    if !use_cf {
+        ldebug!("Сеанс {}: Cloudflare выключен в настройках", session_tag());
+    }
     if !fallback_dst.is_empty() {
-        return tcp_fallback(
+        ldebug!("Сеанс {}: пробую TCP до {}:443", session_tag(), fallback_dst);
+        let connected = tcp_fallback(
             conn,
             &fallback_dst,
             443,
@@ -1077,8 +1805,13 @@ pub async fn do_fallback(
             cancel_token,
         )
         .await;
+        if !connected {
+            report_no_path(dc, is_media);
+        }
+        return connected;
     }
 
+    report_no_path(dc, is_media);
     false
 }
 
@@ -1130,12 +1863,29 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
 
     // 64-байтный handshake
     let mut handshake = [0u8; 64];
+    ldebug!("Сеанс {}: Telegram подключился к прокси", session_tag());
     match tokio::time::timeout(Duration::from_secs(10), conn.read_exact(&mut handshake)).await {
-        Ok(Ok(_)) => {}
-        _ => return,
+        Ok(Ok(_)) => {
+            if let Some(waited) = mark_handshake_received() {
+                ldebug!(
+                    "Сеанс {}: рукопожатие пришло через {} мс после подключения (это ждал сам Telegram)",
+                    session_tag(),
+                    waited.as_millis()
+                );
+            }
+        }
+        Ok(Err(e)) => {
+            ldebug!("Сеанс {}: Telegram закрыл до рукопожатия: {}", session_tag(), e);
+            return;
+        }
+        Err(_) => {
+            ldebug!("Сеанс {}: рукопожатие не пришло за 10 с", session_tag());
+            return;
+        }
     }
 
     if is_http_transport(&handshake) {
+        ldebug!("Сеанс {}: пришёл HTTP вместо MTProto", session_tag());
         STATS.connections_http_reject.fetch_add(1, Ordering::Relaxed);
         let _ = conn
             .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
@@ -1156,6 +1906,7 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
     let proto_tag = &decrypted[56..60];
     let proto = LittleEndian::read_u32(proto_tag);
     if !valid_proto(proto) {
+        ldebug!("Сеанс {}: неверное рукопожатие, proto=0x{:08x}", session_tag(), proto);
         STATS.connections_bad.fetch_add(1, Ordering::Relaxed);
         warn_bad_handshake_rate_limited();
         tokio::select! {
@@ -1247,6 +1998,21 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
     let target = target_opt.unwrap_or_default();
 
     let blacklisted = WS_BLACKLIST.read().get(&dc_key).copied().unwrap_or(false);
+    let fail_until_log = DC_FAIL_UNTIL.read().get(&dc_key).copied().unwrap_or(0.0);
+    ldebug!(
+        "Сеанс {}: DC{}{} (raw {}), proto=0x{:08x}, адрес {}, блок 302 {}, пауза ещё {:.0} с, быстрый режим {}, прямой работал {}, CF {}",
+        session_tag(),
+        dc,
+        m_tag,
+        dc_raw,
+        proto,
+        if dc_configured { target.as_str() } else { "не задан" },
+        blacklisted,
+        (fail_until_log - now).max(0.0),
+        crate::cffront::direct_fast_fail(),
+        crate::cffront::direct_ok(dc_key),
+        CFPROXY_ENABLED.load(Ordering::Relaxed)
+    );
 
     if !dc_configured || blacklisted {
         do_fallback(
@@ -1280,20 +2046,64 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
     let domains = ws_domains(dc, is_media);
     let (mut ws_opt, ws_failed_redirect, all_redirects) = if direct_fast_fail {
         let cooling = now < fail_until;
+        let sticky = if is_media { sticky_media_path(dc) } else { None };
+        let cf_only = avoid_direct(dc);
+        if cf_only || sticky == Some(MediaPath::Cloudflare) {
+            if cf_only {
+                ldebug!(
+                    "Сеанс {}: DC{} только через Cloudflare ({})",
+                    session_tag(),
+                    dc,
+                    if cf_priority_active() { "приоритет Cloudflare" } else { "Telegram отверг прямой путь" }
+                );
+            } else {
+                ldebug!("Сеанс {}: медиа DC{} закреплены за Cloudflare, иду туда без гонки", session_tag(), dc);
+            }
+            do_fallback(
+                conn,
+                &relay_init,
+                label,
+                dc,
+                is_media,
+                splitter,
+                &clt_decryptor,
+                &clt_encryptor,
+                &tg_encryptor,
+                &tg_decryptor,
+                cancel_token,
+            )
+            .await;
+            return;
+        }
         let pooled = if cooling { None } else { pool.get(dc, is_media, target.clone(), domains.clone()).await };
         if let Some(w) = pooled {
+            ldebug!("Сеанс {}: взял готовое прямое соединение из пула", session_tag());
             crate::cffront::mark_direct_ok(dc_key);
             (Some(w), false, false)
+        } else if !cooling && sticky == Some(MediaPath::Direct) {
+            ldebug!("Сеанс {}: медиа DC{} закреплены за прямым путём, иду напрямую без гонки", session_tag(), dc);
+            let attempt = connect_direct_ws(&target, &domains, ws_timeout).await;
+            if attempt.0.is_none() {
+                forget_media_path(dc);
+                crate::cffront::forget_direct_ok(dc_key);
+            }
+            attempt
         } else if !cooling && crate::cffront::direct_ok(dc_key) {
+            ldebug!("Сеанс {}: пул пуст, гонка прямой против Cloudflare", session_tag());
             match direct_or_cf_race(&target, &domains, ws_timeout, dc, is_media, &cancel_token).await {
                 Some(attempt) => {
+                    ldebug!(
+                        "Сеанс {}: гонку закончил прямой путь: {}",
+                        session_tag(),
+                        if attempt.0.is_some() { "открылся" } else { "не открылся" }
+                    );
                     if attempt.0.is_none() {
                         crate::cffront::forget_direct_ok(dc_key);
                     }
                     attempt
                 }
                 None => {
-                    ldebug!(" DC{}{}: Cloudflare ответил раньше прямого", dc, m_tag);
+                    ldebug!("Сеанс {}: DC{}{}: Cloudflare ответил раньше прямого", session_tag(), dc, m_tag);
                     do_fallback(
                         conn,
                         &relay_init,
@@ -1312,6 +2122,11 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
                 }
             }
         } else {
+            ldebug!(
+                "Сеанс {}: прямой путь пропускаю ({}), сразу запасной",
+                session_tag(),
+                if cooling { "пауза после провала" } else { "прямой ещё не проверен, проверю в фоне" }
+            );
             if !cooling {
                 crate::cffront::check_direct_in_background(dc_key, target.clone(), domains.clone());
             }
@@ -1332,13 +2147,15 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
             return;
         }
     } else if let Some(w) = pool.get(dc, is_media, target.clone(), domains.clone()).await {
+        ldebug!("Сеанс {}: взял готовое прямое соединение из пула (старый режим)", session_tag());
         (Some(w), false, false)
     } else {
+        ldebug!("Сеанс {}: пул пуст, прямой путь с таймаутом {:.1} с (старый режим)", session_tag(), ws_timeout);
         connect_direct_ws(&target, &domains, ws_timeout).await
     };
 
     if ws_opt.is_none() {
-        lwarn!(" DC{}{}: все попытки WS провалены (DPI/Интернет)", dc, m_tag);
+        lwarn!("Сеанс {}: DC{}{}: все попытки WS провалены (DPI/Интернет)", session_tag(), dc, m_tag);
         if ws_failed_redirect && all_redirects {
             WS_BLACKLIST.write().insert(dc_key, true);
             lwarn!(" DC{}{} заблокирован (302)", dc, m_tag);
@@ -1448,6 +2265,7 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
         tg_encryptor,
         tg_decryptor,
         cancel_token,
+        "direct",
     )
     .await;
 }
@@ -1465,9 +2283,27 @@ pub async fn connect_direct_ws(
     let mut all_redirects = true;
 
     for dom in domains {
+        let attempt_started = std::time::Instant::now();
         match ws_connect(target, dom, "/apiws", timeout).await {
-            Ok(ws) => return (Some(ws), ws_failed_redirect, false),
+            Ok(ws) => {
+                ldebug!(
+                    "Сеанс {}: прямой {} через {} открылся за {} мс",
+                    session_tag(),
+                    dom,
+                    target,
+                    attempt_started.elapsed().as_millis()
+                );
+                return (Some(ws), ws_failed_redirect, false);
+            }
             Err(e) => {
+                ldebug!(
+                    "Сеанс {}: прямой {} через {} не открылся за {} мс: {:?}",
+                    session_tag(),
+                    dom,
+                    target,
+                    attempt_started.elapsed().as_millis(),
+                    e
+                );
                 STATS.ws_errors.fetch_add(1, Ordering::Relaxed);
                 if let Some(h) = e.handshake() {
                     if h.is_redirect() {
@@ -1540,9 +2376,9 @@ pub async fn run_proxy(
                     Ok((conn, _)) => {
                         let p = pool.clone();
                         let cancel = cancel_root.child_token();
-                        tokio::spawn(async move {
+                        tokio::spawn(SESSION.scope(new_session(), async move {
                             handle_client(p, conn, cancel).await;
-                        });
+                        }));
                     }
                     Err(_) => {
                         continue;
@@ -1579,4 +2415,87 @@ pub fn parse_cidr_pool(cidrs_str: &str) -> HashMap<i32, String> {
         }
     }
     result
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enable_107_flags() {
+        crate::cffront::set_direct_fast_fail(true);
+        TG_CF_FIRST.store(true, Ordering::Relaxed);
+        TG_CF_FAILOVER.store(true, Ordering::Relaxed);
+    }
+
+    fn packet(payload: &[u8]) -> Vec<u8> {
+        let mut out = (payload.len() as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn scanner_finds_444_in_a_later_short_packet() {
+        let mut scanner = ReplyStreamScanner::default();
+        let mut found = Vec::new();
+        let mut stream = packet(&[7u8; 120]);
+        stream.extend(packet(&(-444i32).to_le_bytes()));
+        let (first, second) = stream.split_at(70);
+        scanner.feed(first, &mut found);
+        scanner.feed(second, &mut found);
+        assert_eq!(found, vec![-444]);
+    }
+
+    #[test]
+    fn scanner_ignores_error_like_bytes_inside_long_packets() {
+        let mut scanner = ReplyStreamScanner::default();
+        let mut found = Vec::new();
+        let mut payload = (-444i32).to_le_bytes().to_vec();
+        payload.extend_from_slice(&[1u8; 100]);
+        scanner.feed(&packet(&payload), &mut found);
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn dead_cloudflare_lets_direct_go_first_until_telegram_answers() {
+        enable_107_flags();
+        CFPROXY_PRIORITY.store(true, Ordering::Relaxed);
+        CFPROXY_ENABLED.store(true, Ordering::Relaxed);
+        *CF_DEAD.lock() = CfDeadState { failures: 0, first: None, until: None };
+        assert!(avoid_direct(2));
+        note_cf_all_failed();
+        assert!(!cf_dead());
+        note_cf_all_failed();
+        assert!(cf_dead());
+        assert!(!avoid_direct(2));
+        note_cf_alive();
+        assert!(cf_dead());
+        note_cf_answered();
+        assert!(!cf_dead());
+        assert!(avoid_direct(2));
+    }
+
+    #[test]
+    fn silent_cf_domain_is_skipped_after_three_empty_sessions() {
+        enable_107_flags();
+        let domain = "silent-test.example";
+        assert!(!cf_domain_silent(domain));
+        note_cf_silent_session(domain);
+        note_cf_silent_session(domain);
+        assert!(!cf_domain_silent(domain));
+        note_cf_silent_session(domain);
+        assert!(cf_domain_silent(domain));
+        note_cf_reply(domain);
+        assert!(cf_domain_silent(domain));
+    }
+
+    #[test]
+    fn reply_before_threshold_resets_silent_count() {
+        enable_107_flags();
+        let domain = "reply-test.example";
+        note_cf_silent_session(domain);
+        note_cf_silent_session(domain);
+        note_cf_reply(domain);
+        note_cf_silent_session(domain);
+        note_cf_silent_session(domain);
+        assert!(!cf_domain_silent(domain));
+    }
 }
