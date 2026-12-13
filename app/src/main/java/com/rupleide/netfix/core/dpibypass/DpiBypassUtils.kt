@@ -337,6 +337,8 @@ fun createNetFixNotification(context: Context, vpnActive: Boolean = true): Notif
         .setOngoing(true)
         .setContentTitle("NetFix")
         .setContentText(if (vpnActive && ServiceManager.rootMode(context)) "Обход DPI через root"
+            else if (vpnActive && ServiceManager.proxyOnlyMode(context))
+                "Обход DPI: прокси SOCKS5 " + prefs.getProxyIpAndPort().let { (ip, port) -> "$ip:${ByeDpiVpnService.liveProxyPort ?: port}" }
             else if (vpnActive) "Подключение защищено" else "Работает только прокси Telegram")
         .setContentIntent(
             PendingIntent.getActivity(
