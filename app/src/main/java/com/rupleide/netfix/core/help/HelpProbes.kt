@@ -74,7 +74,10 @@ object HelpProbes {
         return resolved?.takeIf { it != "android" && it != context.packageName }
     }
 
-    fun otherVpnActive(context: Context): Boolean = otherVpnCapturesApp(context)
+    /** In proxy-only mode another VPN (corporate, mesh) is expected and does not break the strategy test:
+     * NetFix traffic goes through its own SOCKS5 proxy, not through that VPN's tunnel. */
+    fun otherVpnActive(context: Context): Boolean =
+        !com.rupleide.netfix.core.dpibypass.ServiceManager.proxyOnlyMode(context) && otherVpnCapturesApp(context)
 
     private val spoofCheckHosts = listOf("youtube.com", "m.youtube.com", "discord.com", "youtubei.googleapis.com")
 

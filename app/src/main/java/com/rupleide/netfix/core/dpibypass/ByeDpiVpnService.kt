@@ -170,7 +170,7 @@ class ByeDpiVpnService : LifecycleVpnService() {
 
             RESUME_ACTION -> {
                 lifecycleScope.launch {
-                    if (prepare(this@ByeDpiVpnService) == null) {
+                    if (ServiceManager.prepare(this@ByeDpiVpnService) == null) {
                         start()
                     }
                 }
@@ -198,7 +198,7 @@ class ByeDpiVpnService : LifecycleVpnService() {
                     }
                 } else {
                     lifecycleScope.launch {
-                        if (prepare(this@ByeDpiVpnService) == null) start()
+                        if (ServiceManager.prepare(this@ByeDpiVpnService) == null) start()
                     }
                 }
                 START_NOT_STICKY
@@ -510,6 +510,10 @@ class ByeDpiVpnService : LifecycleVpnService() {
     }
 
     private fun startTun2Socks() {
+        if (ServiceManager.proxyOnlyMode(this)) {
+            Log.i(TAG, "Proxy-only mode: SOCKS5 on ${getPreferences().getProxyIpAndPort().first}:${activeProxyPort}, VPN is not used")
+            return
+        }
         Log.i(TAG, "Starting tun2socks")
 
         if (tunFd != null) {

@@ -131,6 +131,7 @@ import com.rupleide.netfix.core.dpibypass.selectedAppsWithDefaults
 import com.rupleide.netfix.core.dpibypass.rememberAiAppChoice
 import com.rupleide.netfix.core.dpibypass.aiAppsToAdd
 import com.rupleide.netfix.core.dpibypass.setAppListMode
+import com.rupleide.netfix.core.dpibypass.getProxyIpAndPort
 import com.rupleide.netfix.data.AppStatus
 import com.rupleide.netfix.data.Mode
 import com.rupleide.netfix.data.appStatus
@@ -331,6 +332,7 @@ fun SettingsTab(
         mutableStateOf(sharedPrefs.appListMode() == com.rupleide.netfix.core.dpibypass.AppListMode.SelectedAppsOnly)
     }
     var rootMode by remember { mutableStateOf(ServiceManager.rootMode(context)) }
+    var proxyOnlyMode by remember { mutableStateOf(ServiceManager.proxyOnlyMode(context)) }
     var scanCheckDiscord by remember {
         mutableStateOf(com.rupleide.netfix.core.dpibypass.StrategyTester.discordCheckEnabled(sharedPrefs))
     }
@@ -1014,6 +1016,36 @@ fun SettingsTab(
                                     if (checked) {
                                         isSelectedAppsOnlyMode = true
                                         sharedPrefs.setAppListMode(com.rupleide.netfix.core.dpibypass.AppListMode.SelectedAppsOnly)
+                                        proxyOnlyMode = false
+                                        sharedPrefs.edit().putBoolean(ServiceManager.PROXY_ONLY_KEY, false).apply()
+                                    }
+                                }
+                            }
+                        )
+                        NfDivider()
+                        val proxyAddress = remember(proxyOnlyMode) {
+                            sharedPrefs.getProxyIpAndPort().let { (ip, port) -> "$ip:$port" }
+                        }
+                        NfSwitchRow(
+                            title = "Только прокси, без VPN",
+                            subtitle = "Обход работает как SOCKS5-прокси $proxyAddress и не занимает VPN, " +
+                                "поэтому другой VPN остаётся включённым. Прокси нужно указать в самом приложении, " +
+                                "например в SmartTube: Настройки → Интернет-цензура → SOCKS",
+                            icon = Icons.Default.Settings,
+                            checked = proxyOnlyMode,
+                            onCheckedChange = { checked ->
+                                if (ServiceManager.isAlive) {
+                                    android.widget.Toast.makeText(context,
+                                        "Сначала остановите обход кнопкой в приложении или уведомлении",
+                                        android.widget.Toast.LENGTH_LONG).show()
+                                    return@NfSwitchRow
+                                }
+                                BypassGuard.guarded(context) {
+                                    proxyOnlyMode = checked
+                                    sharedPrefs.edit().putBoolean(ServiceManager.PROXY_ONLY_KEY, checked).apply()
+                                    if (checked) {
+                                        rootMode = false
+                                        sharedPrefs.edit().putBoolean("byedpi_root_mode", false).apply()
                                     }
                                 }
                             }
