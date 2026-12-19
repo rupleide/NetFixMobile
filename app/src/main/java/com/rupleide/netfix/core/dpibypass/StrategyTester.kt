@@ -66,6 +66,9 @@ class StrategyTester(private val context: Context) {
         const val FAILED_STATUS = "тайм-аут"
 
         private val QUICK_SITES = listOf(
+            "rr5---sn-n8v7knez.googlevideo.com",
+            "rr14---sn-n8v7kn7r.googlevideo.com",
+            "rr1---sn-gvnuxaxjvh-o8ge.googlevideo.com",
             "youtube.com",
             "i.ytimg.com",
             "yt3.ggpht.com",
@@ -80,6 +83,11 @@ class StrategyTester(private val context: Context) {
         )
 
         val TEST_SITES = listOf(
+            "www.youtube.com"
+            "m.youtube.com",
+            "s.ytimg.com",
+            "youtube.googleapis.com",
+            "redirector.googlevideo.com",
             "youtu.be",
             "youtube.com",
             "i.ytimg.com",
@@ -121,6 +129,8 @@ class StrategyTester(private val context: Context) {
         )
 
         val YOUTUBE_PROBE_HOSTS = listOf(
+            "rr5---sn-n8v7knez.googlevideo.com",
+            "rr14---sn-n8v7kn7r.googlevideo.com"
             "youtube.com",
             "i.ytimg.com",
             "yt3.ggpht.com",
