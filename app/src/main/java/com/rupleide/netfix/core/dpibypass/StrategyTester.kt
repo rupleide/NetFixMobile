@@ -39,7 +39,7 @@ class StrategyTester(private val context: Context) {
 
         private const val PROXY_READY_TIMEOUT_MS = 1_500L
         private const val PROXY_READY_POLL_MS = 50L
-        private const val PAUSE_BETWEEN_STRATEGIES_MS = 150L
+        private const val PAUSE_BETWEEN_STRATEGIES_MS = 30L
         private const val OWNER_WAIT_ATTEMPTS = 20
         private const val OWNER_CHECK_MS = 120L
         private const val OWNER_RETRY_MS = 250L
@@ -48,6 +48,7 @@ class StrategyTester(private val context: Context) {
         private const val MAX_PARALLEL_SITE_CHECKS = 30
         private const val FINALIST_COUNT = 5
         private const val VIDEO_FINALIST_COUNT = 2
+        private const val EARLY_EXIT_KEY_SITE_COUNT = 5
 
         fun isVideoServerStrategy(strategy: String): Boolean =
             Regex("""-H\s+:\S*googlevideo\.com""").containsMatchIn(strategy)
@@ -61,27 +62,29 @@ class StrategyTester(private val context: Context) {
             val video = ranked.filter { it !in top && isVideoServerStrategy(strategies[it]) }.take(VIDEO_FINALIST_COUNT)
             return top + video
         }
-        private const val MAX_BODY_BYTES_WITHOUT_LENGTH = 1024L * 1024L
+        private const val MAX_REACHABILITY_BODY_BYTES = 4096L
         private const val SCAN_PROXY_PORT = 1082
         const val FAILED_STATUS = "тайм-аут"
 
         private val QUICK_SITES = listOf(
             "youtube.com",
+            "manifest.googlevideo.com",
+            "discord.com",
             "i.ytimg.com",
+            "gateway.discord.gg",
             "yt3.ggpht.com",
             "youtubei.googleapis.com",
-            "manifest.googlevideo.com",
             "rr1---sn-4axm-n8vs.googlevideo.com",
             "rr4---sn-q4flrnsl.googlevideo.com",
             "rr2---sn-q4fl6ndl.googlevideo.com",
-            "discord.com",
-            "gateway.discord.gg",
             "cdn.discordapp.com"
         )
 
         val TEST_SITES = listOf(
-            "youtu.be",
             "youtube.com",
+            "manifest.googlevideo.com",
+            "discord.com",
+            "youtu.be",
             "i.ytimg.com",
             "i9.ytimg.com",
             "yt3.ggpht.com",
@@ -91,7 +94,6 @@ class StrategyTester(private val context: Context) {
             "googleusercontent.com",
             "signaler-pa.youtube.com",
             "youtubei.googleapis.com",
-            "manifest.googlevideo.com",
             "yt3.googleusercontent.com",
             "rr1---sn-4axm-n8vs.googlevideo.com",
             "rr1---sn-gvnuxaxjvh-o8ge.googlevideo.com",
@@ -112,7 +114,6 @@ class StrategyTester(private val context: Context) {
             "rr1---sn-q4fl6n6y.googlevideo.com",
             "rr2---sn-hgn7ynek.googlevideo.com",
             "rr1---sn-xguxaxjvh-gufl.googlevideo.com",
-            "discord.com",
             "gateway.discord.gg",
             "cdn.discordapp.com",
             "media.discordapp.net",
@@ -570,7 +571,15 @@ class StrategyTester(private val context: Context) {
 
     private suspend fun countFullyReachableSites(sites: List<String>, proxyPort: Int, timeoutMs: Int): Int = coroutineScope {
         val parallelChecks = Semaphore(MAX_PARALLEL_SITE_CHECKS)
-        sites.map { site ->
+        val keySites = sites.take(EARLY_EXIT_KEY_SITE_COUNT)
+        val restSites = sites.drop(EARLY_EXIT_KEY_SITE_COUNT)
+        val keyPassed = keySites.map { site ->
+            async(Dispatchers.IO) {
+                parallelChecks.withPermit { isSiteFullyReachable(site, proxyPort, timeoutMs) }
+            }
+        }.awaitAll().count { it }
+        if (keyPassed == 0 && restSites.isNotEmpty()) return@coroutineScope 0
+        keyPassed + restSites.map { site ->
             async(Dispatchers.IO) {
                 parallelChecks.withPermit { isSiteFullyReachable(site, proxyPort, timeoutMs) }
             }
@@ -579,6 +588,8 @@ class StrategyTester(private val context: Context) {
 
     private val activeConnections: MutableSet<HttpURLConnection> =
         java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>())
+
+    private val bodyReadBuffer: ThreadLocal<ByteArray> = ThreadLocal.withInitial { ByteArray(MAX_REACHABILITY_BODY_BYTES.toInt()) }
 
     fun abortActiveChecks() {
         activeConnections.toList().forEach { connection ->
@@ -624,13 +635,13 @@ class StrategyTester(private val context: Context) {
 
             responseCode = connection.responseCode
             val declaredLength = connection.contentLengthLong
-            val readLimit = if (declaredLength > 0) declaredLength else MAX_BODY_BYTES_WITHOUT_LENGTH
+            val readLimit = if (declaredLength > 0) minOf(declaredLength, MAX_REACHABILITY_BODY_BYTES) else MAX_REACHABILITY_BODY_BYTES
             var receivedLength = 0L
             var bodyError: java.io.IOException? = null
             try {
                 val body = if (responseCode in 200..299) connection.inputStream else connection.errorStream
                 if (body != null) {
-                    val buffer = ByteArray(8192)
+                    val buffer = bodyReadBuffer.get()
                     while (receivedLength < readLimit) {
                         val bytesToRead = minOf(buffer.size.toLong(), readLimit - receivedLength).toInt()
                         val bytesRead = body.read(buffer, 0, bytesToRead)
@@ -641,7 +652,7 @@ class StrategyTester(private val context: Context) {
             } catch (e: java.io.IOException) {
                 bodyError = e
             }
-            val complete = declaredLength <= 0L || receivedLength >= declaredLength
+            val complete = responseCode != -1 && bodyError == null && (declaredLength <= 0L || receivedLength >= declaredLength || receivedLength >= MAX_REACHABILITY_BODY_BYTES)
             if (!complete) {
                 reportCheckFailure(
                     site,
