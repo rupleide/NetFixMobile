@@ -20,6 +20,11 @@ import java.io.File
 
 object StrategyTestManager {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val fileIoLock = Any()
+
+    private fun writeOnIo(block: () -> Unit) {
+        scope.launch(Dispatchers.IO) { synchronized(fileIoLock) { block() } }
+    }
 
     var isTesting by mutableStateOf(false)
         private set
@@ -152,7 +157,8 @@ object StrategyTestManager {
     }
 
     private fun saveCustomizations(context: Context) {
-        try {
+        writeOnIo {
+            try {
             val file = File(context.filesDir, "strategy_customizations.json")
             val json = org.json.JSONObject()
             
@@ -184,6 +190,7 @@ object StrategyTestManager {
 
             file.writeText(json.toString())
         } catch (_: Exception) {}
+        }
     }
 
     enum class VerifyScope { Wifi, Mobile, Both }
@@ -312,7 +319,8 @@ object StrategyTestManager {
     }
 
     private fun saveVerifyResults(context: Context) {
-        try {
+        writeOnIo {
+            try {
             val root = org.json.JSONObject()
             verifyResults.forEach { (kind, list) ->
                 val array = org.json.JSONArray()
@@ -332,6 +340,7 @@ object StrategyTestManager {
             root.put(VERIFIED_AT_KEY, times)
             File(context.filesDir, VERIFY_FILE).writeText(root.toString())
         } catch (_: Exception) {
+        }
         }
     }
 
@@ -711,25 +720,32 @@ object StrategyTestManager {
         startRecordingStrategiesPerNetwork(context)
         if (isTesting || isVerifying) return
         loadLastScanNetwork(context)
-        loadVerifyResults(context)
-        loadCustomizations(context)
-        loadSavedResults(context)
+        scope.launch(Dispatchers.IO) {
+            synchronized(fileIoLock) {
+                loadVerifyResults(context)
+                loadCustomizations(context)
+                loadSavedResults(context)
+            }
+        }
     }
 
     val savedResultFiles: List<String> = listOf("proxy_test_results.txt", VERIFY_FILE)
 
     fun reloadSavedState(context: Context) {
         val prefs = context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
-        verifyResults.clear()
-        verifiedAt.clear()
-        loadLastScanNetwork(context)
-        loadVerifyResults(context)
         val activeCmd = prefs.getString(ACTIVE_STRATEGY_KEY, null)
             ?.takeIf { it.isNotBlank() && prefs.getBoolean("byedpi_enable_cmd_settings", false) }
         appliedStrategy = activeCmd
         bestStrategyResult = activeCmd
-        testResults.clear()
-        loadSavedResults(context)
+        scope.launch(Dispatchers.IO) {
+            synchronized(fileIoLock) {
+                verifyResults.clear()
+                verifiedAt.clear()
+                loadVerifyResults(context)
+                testResults.clear()
+                loadSavedResults(context)
+            }
+        }
         selectionVersion += 1
     }
 
@@ -947,7 +963,8 @@ object StrategyTestManager {
     }
 
     private fun saveResults(context: Context) {
-        try {
+        writeOnIo {
+            try {
             val file = File(context.filesDir, "proxy_test_results.txt")
             val sb = StringBuilder()
             testResults.forEach {
@@ -957,6 +974,7 @@ object StrategyTestManager {
             }
             file.writeText(sb.toString())
         } catch (_: Exception) {
+        }
         }
     }
 
