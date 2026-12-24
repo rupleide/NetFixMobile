@@ -583,6 +583,7 @@ fun MainTab(
             .edit()
             .putBoolean("service_enabled", false)
             .apply()
+        com.rupleide.netfix.service.WatchdogWorker.cancelPeriodicWork(context)
         try {
             android.service.quicksettings.TileService.requestListeningState(
                 context,

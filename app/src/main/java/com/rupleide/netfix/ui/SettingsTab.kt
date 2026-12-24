@@ -748,6 +748,11 @@ fun SettingsTab(
                     onCheckedChange = { checked ->
                         autostart = checked
                         TgProxyController.setAutostartEnabled(context, checked)
+                        if (checked) {
+                            com.rupleide.netfix.service.WatchdogWorker.schedulePeriodicWork(context)
+                        } else {
+                            com.rupleide.netfix.service.WatchdogWorker.cancelPeriodicWork(context)
+                        }
                     }
                 )
                 if (autostart && tv && com.rupleide.netfix.core.compat.CompatibilityManager.accessibilityAutostartEnabled(sharedPrefs)) {

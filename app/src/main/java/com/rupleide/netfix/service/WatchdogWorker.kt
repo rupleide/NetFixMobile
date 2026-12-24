@@ -2,8 +2,10 @@ package com.rupleide.netfix.service
 
 import android.content.Context
 import android.net.VpnService
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -30,11 +32,15 @@ class WatchdogWorker(
         val wantsTelegram = prefs.getBoolean("telegram_proxy_enabled_by_user", true)
 
         val serviceDead = !ServiceManager.isConnected
-        val tgDead = !TgProxyController.isRunning && !TgProxyController.isPortOpen(
-            TgProxyController.DEFAULT_BIND_IP,
-            TgProxyController.getPort(appCtx),
-            500
-        )
+        val tgDead = if (TgProxyController.isRunning) {
+            !TgProxyController.isPortOpen(
+                TgProxyController.DEFAULT_BIND_IP,
+                TgProxyController.getPort(appCtx),
+                500
+            )
+        } else {
+            true
+        }
 
         if (wantsYoutube && serviceDead) {
             if (ServiceManager.prepare(appCtx) == null) {
@@ -60,7 +66,13 @@ class WatchdogWorker(
             val workRequest = PeriodicWorkRequestBuilder<WatchdogWorker>(
                 30, TimeUnit.MINUTES,
                 10, TimeUnit.MINUTES
-            ).setInitialDelay(30, TimeUnit.MINUTES).build()
+            ).setInitialDelay(30, TimeUnit.MINUTES)
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build()
+                )
+                .build()
 
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 WORK_NAME,
