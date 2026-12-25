@@ -9,7 +9,8 @@ object StrategyShare {
 
     fun shareText(name: String?, command: String): String {
         val title = if (name.isNullOrBlank()) MARKER else "$MARKER «${name.trim()}»"
-        return "$title\n$command\n\nЧтобы добавить: «Поделиться» → NetFix или вставьте в «Свой способ»"
+        val code = StrategyCode.codeOf(command)?.let { "\nКод для ТВ и других устройств: $it" }.orEmpty()
+        return "$title\n$command\n\nЧтобы добавить: «Поделиться» → NetFix или вставьте в «Добавить свой способ»$code"
     }
 
     fun extract(text: String?): Shared? {
@@ -27,6 +28,6 @@ object StrategyShare {
 
     private fun isCommand(line: String): Boolean {
         val args = runCatching { shellSplit(line) }.getOrNull() ?: return false
-        return args.size >= 2 && args.first().startsWith("-") && args.first().length > 1
+        return args.size >= 2 && StrategyCommandCheck.problemIn(line) == null
     }
 }

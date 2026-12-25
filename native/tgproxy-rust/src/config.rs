@@ -61,6 +61,8 @@ pub static CFPROXY_ENABLED: AtomicBool = AtomicBool::new(true);
 pub static CFPROXY_PRIORITY: AtomicBool = AtomicBool::new(false);
 pub static TG_CF_FIRST: AtomicBool = AtomicBool::new(false);
 pub static TG_CF_FAILOVER: AtomicBool = AtomicBool::new(false);
+pub static TG_EARLY_RETRY: AtomicBool = AtomicBool::new(false);
+pub static TG_FASTER_FALLBACK: AtomicBool = AtomicBool::new(false);
 
 pub struct CfproxyConfig {
     pub user_domain: String,

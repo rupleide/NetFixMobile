@@ -61,8 +61,8 @@ class StrategyListTest {
     fun hostBreakdownHidesDiscordWhenNotChecked() {
         val youtubeOnly = com.rupleide.netfix.core.dpibypass.StrategyTestManager.RankedConfig("-o1", 5, 6, 0, 0, 40)
         val both = com.rupleide.netfix.core.dpibypass.StrategyTestManager.RankedConfig("-o1", 5, 6, 4, 6, 40)
-        assertEquals("YouTube 5/6", youtubeOnly.hostBreakdown)
-        assertEquals("YouTube 5/6 · Discord 4/6", both.hostBreakdown)
+        assertEquals("YouTube\u00A05/6", youtubeOnly.hostBreakdown)
+        assertEquals("YouTube\u00A05/6 · Discord\u00A04/6", both.hostBreakdown)
         assertTrue(youtubeOnly.isWorking)
     }
 }

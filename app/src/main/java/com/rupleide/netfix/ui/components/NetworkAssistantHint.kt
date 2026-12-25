@@ -84,7 +84,7 @@ fun NetworkAssistantSheet(
         onDismissRequest = onDismissRequest,
         icon = Icons.Default.Info,
         title = "Сетевой ассистент",
-        subtitle = "На Xiaomi, Poco и Realme функция «Использовать мобильный интернет для ускорения» может мешать обходу, пока включён Wi-Fi. Выключите её: Настройки Android → Wi-Fi → Сетевой ассистент.",
+        subtitle = "Функция «Использовать мобильный интернет для ускорения» может мешать обходу. Выключите её: Wi-Fi → Сетевой ассистент.",
         options = listOf(
             NetFixSheetOption(label = "Открыть настройки Wi-Fi") { onOpenWifiSettings() },
             NetFixSheetOption(label = "Больше не показывать") { onHideForever() }

@@ -17,8 +17,8 @@ android {
         applicationId = "com.rupleide.netfix"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.0.7"
+        versionCode = 13
+        versionName = "1.0.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -43,7 +43,7 @@ android {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
-            val betaExpiresAtMs = (project.findProperty("netfixBetaExpiresAtMs") as String?) ?: "1797368400000"
+            val betaExpiresAtMs = (project.findProperty("netfixBetaExpiresAtMs") as String?) ?: "1801429200000"
             buildConfigField("long", "BETA_EXPIRES_AT_MS", "${betaExpiresAtMs}L")
             buildConfigField("long", "BETA_BUILT_AT_MS", "${System.currentTimeMillis()}L")
         }
@@ -65,6 +65,15 @@ android {
     sourceSets {
         getByName("main") {
             jniLibs.setSrcDirs(listOf("src/main/jniLibs", "src/main/jniLibsRust"))
+        }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("beta")) { variant ->
+        val betaVersionCode = (project.findProperty("netfixBetaVersionCode") as String?)?.toInt() ?: 13
+        variant.outputs.forEach { output ->
+            output.versionCode.set(betaVersionCode)
         }
     }
 }
@@ -173,5 +182,5 @@ tasks.named("preBuild") {
 }
 
 base {
-    archivesName.set("NetFix-Mobile-v1.0.7")
+    archivesName.set("NetFix-Mobile-v1.0.8")
 }

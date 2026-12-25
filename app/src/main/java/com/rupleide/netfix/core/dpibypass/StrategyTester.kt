@@ -6,6 +6,7 @@ import com.rupleide.netfix.core.debug.AppDebugManager as Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -40,23 +41,37 @@ class StrategyTester(private val context: Context) {
         private const val PROXY_READY_TIMEOUT_MS = 1_500L
         private const val PROXY_READY_POLL_MS = 50L
         private const val PAUSE_BETWEEN_STRATEGIES_MS = 150L
+        private const val FAST_PAUSE_MS = 30L
+        private const val PREPARE_LIMIT_MS = 5_000L
+        private const val MAX_CORE_FAILURES = 3
+        private const val QUICK_BODY_BYTES = 64L * 1024L
+        private const val CUTOFF_POLL_MS = 40L
+        const val KEY_SCAN_ALL = "scan_all_strategies"
+
+        fun checksAll(prefs: android.content.SharedPreferences): Boolean = prefs.getBoolean(KEY_SCAN_ALL, false)
         private const val OWNER_WAIT_ATTEMPTS = 20
         private const val OWNER_CHECK_MS = 120L
         private const val OWNER_RETRY_MS = 250L
+        private const val OWNER_POLL_MS = 20L
+        private const val CORE_START_ATTEMPTS = 2
         private const val QUICK_SITE_TIMEOUT_MS = 3_000
         private const val FULL_SITE_TIMEOUT_MS = 5_000
         private const val MAX_PARALLEL_SITE_CHECKS = 30
         private const val FINALIST_COUNT = 5
         private const val VIDEO_FINALIST_COUNT = 2
 
+        fun isBodyComplete(declaredLength: Long, receivedLength: Long, readFailed: Boolean, strict: Boolean): Boolean =
+            if (declaredLength > 0L) receivedLength >= declaredLength else !(strict && readFailed)
+
         fun isVideoServerStrategy(strategy: String): Boolean =
             Regex("""-H\s+:\S*googlevideo\.com""").containsMatchIn(strategy)
 
-        fun pickFinalists(strategies: List<String>, quickPassedSites: IntArray, withVideoServers: Boolean): List<Int> {
+        fun pickFinalists(strategies: List<String>, quickPassedSites: IntArray, withVideoServers: Boolean, all: Boolean = false, count: Int = FINALIST_COUNT): List<Int> {
             val ranked = strategies.indices
                 .filter { quickPassedSites[it] > 0 }
                 .sortedByDescending { quickPassedSites[it] }
-            val top = ranked.take(FINALIST_COUNT)
+            if (all) return ranked
+            val top = ranked.take(count)
             if (!withVideoServers) return top
             val video = ranked.filter { it !in top && isVideoServerStrategy(strategies[it]) }.take(VIDEO_FINALIST_COUNT)
             return top + video
@@ -258,6 +273,13 @@ class StrategyTester(private val context: Context) {
             "-H :googleapis.com -s1 -r1+s -An -H \":ggpht.com googlevideo.com youtube.com youtu.be ytimg.com\" -o1 -r-5+se"
         )
 
+        val MORE_USER_STRATEGIES = listOf(
+            "-r5+s -s25+s -d30+s -o35+s -d1 -a1",
+            "-r5+s -s24+s -o30+s -d35+s -d1 -a1",
+            "-r5+s -d24+s -s30+s -o35+s -d1 -a1 -As -d5+s -s10+s -d16+s -s24+s -d29+s -r33+s -a1",
+            "-Ku -V443 -a10 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -A n -Kt -o1 -d1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s"
+        )
+
         fun scanStrategies(prefs: android.content.SharedPreferences): List<String> {
             val base = if (CompatibilityManager.discordCombinedStrategyEnabled(prefs)) {
                 defaultStrategies
@@ -265,7 +287,9 @@ class StrategyTester(private val context: Context) {
                 defaultStrategies - DISCORD_COMBINED_STRATEGY
             }
             val withCommunity = if (CompatibilityManager.communityStrategiesEnabled(prefs)) COMMUNITY_STRATEGIES + base else base
-            return if (CompatibilityManager.youtubeVideoStrategiesEnabled(prefs)) YOUTUBE_VIDEO_STRATEGIES + withCommunity else withCommunity
+            val withMore = if (CompatibilityManager.moreUserStrategiesEnabled(prefs)) MORE_USER_STRATEGIES + withCommunity else withCommunity
+            val everything = if (CompatibilityManager.youtubeVideoStrategiesEnabled(prefs)) YOUTUBE_VIDEO_STRATEGIES + withMore else withMore
+            return if (CompatibilityManager.freshStrategyListEnabled(prefs)) FreshStrategies.arrange(everything) else everything
         }
 
         const val ECH_PROBE_HOST = "cloudflare-ech.com"
@@ -319,9 +343,15 @@ class StrategyTester(private val context: Context) {
     suspend fun runTests(
         strategies: List<String> = defaultStrategies,
         shouldStopQuickPhase: () -> Boolean = { false },
+        alwaysCheck: Set<String> = emptySet(),
         onFinalPhase: (finalistCount: Int) -> Unit = {},
         onProgress: (index: Int, strategy: String, status: String, isFinalCheck: Boolean) -> Unit
     ): String? = withContext(Dispatchers.IO) {
+        BlockStats.reset()
+        coreUnavailable = false
+        coreFailuresInRow = 0
+        prepareLiveHosts()
+        VideoReach.note(context, networkId())
         val wasRunning = com.rupleide.netfix.data.appStatus.first == com.rupleide.netfix.data.AppStatus.Running
         if (wasRunning) {
             ServiceManager.stop(context)
@@ -334,9 +364,13 @@ class StrategyTester(private val context: Context) {
 
         val includeEch = includeEchHost()
         val includeDiscord = includeDiscordHosts()
-        val quickSites = quickSitesFor(includeEch, includeDiscord)
+        val liveHosts = liveVideoHosts()
+        val quickSites = replaceVideoHosts(quickSitesFor(includeEch, includeDiscord), liveHosts)
         val includeSmartTube = includeSmartTubeHosts()
-        val testSites = testSitesFor(includeEch, includeDiscord, includeSmartTube)
+        val testSites = replaceVideoHosts(testSitesFor(includeEch, includeDiscord, includeSmartTube), liveHosts)
+        val size = scanSize
+        val cutoff = if (fastScan()) QuickCutoff(QUICK_SITE_TIMEOUT_MS.toLong(), minChecked = size?.enoughAfter ?: QuickCutoff.MIN_CHECKED) else null
+        val stopWhenEnough = cutoff != null && !checksAll(context.getPreferences())
         Log.i(
             "StrategyTester",
             "Хосты проверки: быстрых ${quickSites.size}, полных ${testSites.size}, SmartTube " +
@@ -345,26 +379,33 @@ class StrategyTester(private val context: Context) {
                 if (includeDiscord && includeEch) "включён ($ECH_PROBE_HOST)" else "выключен"
         )
         val quickPassedSites = IntArray(strategies.size)
+        val quickStarted = android.os.SystemClock.elapsedRealtime()
+        var quickChecked = 0
         for (i in strategies.indices) {
-            if (!isActive || shouldStopQuickPhase()) break
+            if (!isActive || shouldStopQuickPhase() || coreUnavailable) break
             val strategy = strategies[i]
+            if (stopWhenEnough && cutoff.enoughGood(quickSites.size) && strategy !in alwaysCheck) continue
             Log.i("StrategyTester", "Быстрая проверка стратегии №${i + 1}: \"$strategy\"")
             val passedSites = runWithStrategy(strategy, 0) { port ->
-                countFullyReachableSites(quickSites, port, QUICK_SITE_TIMEOUT_MS)
+                if (cutoff == null) countFullyReachableSites(quickSites, port, QUICK_SITE_TIMEOUT_MS)
+                else countUntilCutoff(quickSites, port, strategy, cutoff)
             }
+            if (coreUnavailable) break
             quickPassedSites[i] = passedSites
+            quickChecked += 1
             val statusText = if (passedSites > 0) "$passedSites/${quickSites.size}" else FAILED_STATUS
             Log.i("StrategyTester", "Быстрый результат стратегии №${i + 1}: $statusText")
             onProgress(i, strategy, statusText, false)
         }
 
+        if (size != null) ScanSize.rememberPace(context.getPreferences(), android.os.SystemClock.elapsedRealtime() - quickStarted, quickChecked)
         val stoppedEarly = shouldStopQuickPhase()
         val videoFinalists = CompatibilityManager.streamProbeEnabled(context.getPreferences()) &&
             CompatibilityManager.scanVideoFinalistsEnabled(context.getPreferences())
-        val finalistIndices = if (stoppedEarly) {
+        val finalistIndices = if (stoppedEarly || coreUnavailable) {
             emptyList()
         } else {
-            pickFinalists(strategies, quickPassedSites, videoFinalists)
+            pickFinalists(strategies, quickPassedSites, videoFinalists, checksAll(context.getPreferences()), size?.finalists ?: FINALIST_COUNT)
         }
 
         var bestStrategy: String? = null
@@ -374,14 +415,15 @@ class StrategyTester(private val context: Context) {
         val videoFirst = streamProbeOn && CompatibilityManager.scanVideoFirstEnabled(context.getPreferences())
         val videoByStrategy = linkedMapOf<String, Boolean>()
         finalistVideo = videoByStrategy
+        mainVideoServerAnswered = false
         if (finalistIndices.isNotEmpty()) onFinalPhase(finalistIndices.size)
         for (index in finalistIndices) {
-            if (!isActive || shouldStopQuickPhase()) break
+            if (!isActive || shouldStopQuickPhase() || coreUnavailable) break
             val strategy = strategies[index]
             Log.i("StrategyTester", "Полная проверка стратегии №${index + 1}")
-            val (passedSites, stream) = runWithStrategy(strategy, 0 to null as StreamProbeResult?) { port ->
-                val passed = countFullyReachableSites(testSites, port, FULL_SITE_TIMEOUT_MS)
-                val streamResult = if (streamProbeOn && passed > 0) probeVideoStream(port) else null
+            val (passedSites, stream) = runWithStrategy(strategy, 0 to null as StreamProbeResult?, asInVpn = videoInCheck()) { port ->
+                val passed = if (size != null) timeSites(testSites, port).count { it >= 0 } else countFullyReachableSites(testSites, port, FULL_SITE_TIMEOUT_MS)
+                val streamResult = if (streamProbeOn && passed > 0) videoResult(port) else null
                 passed to streamResult
             }
             val statusText = if (passedSites > 0) "$passedSites/${testSites.size}" else FAILED_STATUS
@@ -391,7 +433,8 @@ class StrategyTester(private val context: Context) {
             onProgress(index, strategy, shownStatus, true)
             val score = if (streamProbeOn) StreamChunkProbe.score(passedSites, stream) else passedSites.toDouble()
             val videoLoaded = stream?.loaded == true && passedSites * 3 >= testSites.size
-            if (streamProbeOn && passedSites > 0) videoByStrategy[strategy] = videoLoaded
+            if (videoLoaded && stream?.viaFallback == false) mainVideoServerAnswered = true
+            if (streamProbeOn && passedSites > 0 && (stream != null || !videoInCheck())) videoByStrategy[strategy] = videoLoaded
             val better = if (videoFirst && videoLoaded != bestVideoLoaded) videoLoaded else score > bestScore
             if (passedSites > 0 && better) {
                 bestScore = score
@@ -415,17 +458,159 @@ class StrategyTester(private val context: Context) {
         bestStrategy
     }
 
-    private suspend fun <T> runWithStrategy(strategy: String, fallback: T, check: suspend (Int) -> T): T = coroutineScope {
-        val testPort = if (CompatibilityManager.freeProxyPortEnabled(context.getPreferences())) {
+    private class CoreRun<T>(val started: Boolean, val value: T)
+
+    var scanSize: ScanSize? = null
+
+    var coreUnavailable = false
+        private set
+    private var coreFailuresInRow = 0
+
+    fun forgetCoreFailures() {
+        coreFailuresInRow = 0
+        coreUnavailable = false
+    }
+
+    private fun videoInCheck(): Boolean = CompatibilityManager.videoInCheckEnabled(context.getPreferences())
+
+    private fun fastScan(): Boolean = CompatibilityManager.fastScanEnabled(context.getPreferences())
+
+    private fun networkId(): String = VideoTargets.networkId(context, checkedKind ?: context.currentNetworkKind())
+
+    var checkedKind: NetworkKind? = null
+
+    private fun liveVideoHosts(): List<String> =
+        if (CompatibilityManager.liveVideoHostsEnabled(context.getPreferences())) VideoTargets.liveHosts(context, networkId()) else emptyList()
+
+    suspend fun prepareLiveHosts() = withContext(Dispatchers.IO) {
+        val prefs = context.getPreferences()
+        if (!CompatibilityManager.liveVideoHostsEnabled(prefs) && !videoInCheck()) return@withContext
+        val port = com.rupleide.netfix.core.help.HelpProbes.liveProxyPort(context)
+        val proxy = port?.let { Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", it)) } ?: Proxy.NO_PROXY
+        val opened: MutableSet<HttpURLConnection> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        val expired = java.util.concurrent.atomic.AtomicBoolean(false)
+        val limit = launch {
+            delay(PREPARE_LIMIT_MS)
+            expired.set(true)
+            opened.forEach { it.disconnect() }
+        }
+        try {
+            VideoTargets.links(context, networkId(), proxy, QUICK_SITE_TIMEOUT_MS, { connection ->
+                opened.add(connection)
+                activeConnections.add(connection)
+                if (expired.get()) throw java.io.InterruptedIOException("время на подготовку вышло")
+            }, { connection ->
+                opened.remove(connection)
+                activeConnections.remove(connection)
+            })
+        } finally {
+            limit.cancel()
+        }
+        Unit
+    }
+
+    private fun videoProbe() = VideoProbe(context, networkId(), { activeConnections.add(it) }, { activeConnections.remove(it) })
+
+    private fun videoResult(port: Int): StreamProbeResult? =
+        if (videoInCheck()) videoProbe().check(port).asStream() else probeVideoStream(port)
+
+    suspend fun watchVideo(strategy: String, report: VideoReport, seconds: Int = VideoProbe.STEADY_SECONDS, onSecond: (Int) -> Unit): VideoReport = withContext(Dispatchers.IO) {
+        runWithStrategy(strategy, report, asInVpn = true) { port -> videoProbe().watchSteadily(port, report, seconds, onSecond) }
+    }
+
+    suspend fun measureQuic(strategy: String, tcpVideoWorks: Boolean): QuicDecision? = withContext(Dispatchers.IO) {
+        val host = liveVideoHosts().firstOrNull() ?: QuicProbe.DEFAULT_HOST
+        val usual = LeadingGroups.tcpArgs(context, shellSplit(buildRunnableCommand(strategy)))
+        QuicChoice.decide(tcpVideoWorks) { group ->
+            runWithStrategy(strategy, null as Boolean?, asInVpn = true, leading = group + usual) { port -> QuicProbe.answers(port, host) }
+        }
+    }
+
+    suspend fun videoGreetingHosts(): List<String> = VideoGreeting.hosts(liveVideoHosts().ifEmpty { listOf(YOUTUBE_PROBE_HOSTS.last()) })
+
+    suspend fun measureRoute(strategy: String, hosts: List<String>): VideoRoute? = withContext(Dispatchers.IO) {
+        runWithStrategy(strategy, null as VideoRoute?, asInVpn = true) { port ->
+            val greeting = VideoGreeting.score(port, hosts)
+            VideoRoute(videoProbe().check(port), greeting)
+        }
+    }
+
+    suspend fun measureGreetingAsNow(strategy: String, hosts: List<String>): GreetingScore? = withContext(Dispatchers.IO) {
+        runWithStrategy(strategy, null as GreetingScore?, asInVpn = true) { port -> VideoGreeting.score(port, hosts) }
+    }
+
+    suspend fun measureGreeting(strategy: String, group: String, hosts: List<String>): GreetingScore? = withContext(Dispatchers.IO) {
+        runWithStrategy(strategy, null as GreetingScore?, asInVpn = true, leading = VideoGroupPick.onlyGroup(group)) { port -> VideoGreeting.score(port, hosts) }
+    }
+
+    suspend fun measureVideoGroup(strategy: String, group: String): VideoReport = withContext(Dispatchers.IO) {
+        runWithStrategy(strategy, VideoReport(VideoState.Unknown), asInVpn = true, leading = VideoGroupPick.onlyGroup(group)) { port -> videoProbe().check(port) }
+    }
+
+    private suspend fun <T> runWithStrategy(strategy: String, fallback: T, asInVpn: Boolean = false, leading: List<String>? = null, check: suspend (Int) -> T): T {
+        if (!CompatibilityManager.cleanRestartEnabled(context.getPreferences())) {
+            return runWithStrategyAsBefore(strategy, fallback, asInVpn, leading, check)
+        }
+        repeat(CORE_START_ATTEMPTS) { attempt ->
+            val run = runOnCleanCore(strategy, fallback, asInVpn, leading, check)
+            if (run.started) {
+                coreFailuresInRow = 0
+                return run.value
+            }
+            Log.w("StrategyTester", "Ядро не запустилось для проверки, попытка ${attempt + 1}, занято: ${ByeDpiProxy.currentHolder() ?: "никем"}")
+        }
+        coreFailuresInRow += 1
+        if (coreFailuresInRow >= MAX_CORE_FAILURES) coreUnavailable = true
+        return fallback
+    }
+
+    private suspend fun <T> runOnCleanCore(strategy: String, fallback: T, asInVpn: Boolean, leading: List<String>?, check: suspend (Int) -> T): CoreRun<T> = coroutineScope {
+        val testPort = scanPort()
+        val args = scanArgs(strategy, testPort, asInVpn, leading)
+        val proxy = ByeDpiProxy("проверка способов")
+        val proxyJob = launch(Dispatchers.IO) {
+            var waits = 0
+            while (proxy.startProxy(ByeDpiProxyCmdPreferences(args)) == ByeDpiProxy.BUSY && waits < OWNER_WAIT_ATTEMPTS) {
+                ByeDpiProxy.nudgeAbandoned()
+                waits += 1
+                delay(OWNER_RETRY_MS)
+            }
+        }
+        try {
+            while (!proxyJob.isCompleted && !proxy.ownsCore) delay(OWNER_POLL_MS)
+            val started = !proxyJob.isCompleted && waitForProxyPort(testPort) && !proxyJob.isCompleted
+            CoreRun(started, if (started) check(testPort) else fallback)
+        } finally {
+            withContext(NonCancellable) {
+                if (!stopUntilFinished(proxyJob) { proxy.requestStop() }) {
+                    Log.e("StrategyTester", "Ядро проверки не остановилось вовремя")
+                }
+                delay(if (fastScan()) FAST_PAUSE_MS else PAUSE_BETWEEN_STRATEGIES_MS)
+            }
+        }
+    }
+
+    private fun scanPort(): Int =
+        if (CompatibilityManager.freeProxyPortEnabled(context.getPreferences())) {
             ProxyPortResolver.resolve("127.0.0.1", SCAN_PROXY_PORT)
         } else {
             SCAN_PROXY_PORT
         }
-        val cleanCmd = buildRunnableCommand(strategy)
-        diagnosticStrategy = cleanCmd
-        val prefix = "--ip 127.0.0.1 --port $testPort "
-        val splitArgs = shellSplit("$prefix$cleanCmd").filter { it !in setOf("--help", "--version", "-h", "-v") }
-        val args = (listOf("ciadpi") + splitArgs + CloudflareUnfreeze.extraArgs(context)).toTypedArray()
+
+    private fun scanArgs(strategy: String, port: Int, asInVpn: Boolean, leading: List<String>?): Array<String> {
+        val command = buildRunnableCommand(strategy)
+        diagnosticStrategy = command
+        val splitArgs = shellSplit("--ip 127.0.0.1 --port $port $command").filter { it !in setOf("--help", "--version", "-h", "-v") }
+        if (!asInVpn) return (listOf("ciadpi") + splitArgs + CloudflareUnfreeze.extraArgs(context)).toTypedArray()
+        val strategyArgs = splitArgs.toTypedArray()
+        val fastFail = VideoFastFail.extraArgs(context, strategyArgs)
+        val support = VideoCascade.extraArgs(context, strategyArgs, fastFail)
+        return (listOf("ciadpi") + (leading ?: LeadingGroups.args(context, splitArgs)) + splitArgs + CloudflareUnfreeze.extraArgs(context) + fastFail + support).toTypedArray()
+    }
+
+    private suspend fun <T> runWithStrategyAsBefore(strategy: String, fallback: T, asInVpn: Boolean, leading: List<String>?, check: suspend (Int) -> T): T = coroutineScope {
+        val testPort = scanPort()
+        val args = scanArgs(strategy, testPort, asInVpn, leading)
 
         val proxy = ByeDpiProxy()
         var startCode: Int? = null
@@ -461,7 +646,8 @@ class StrategyTester(private val context: Context) {
         val youtubeTotal: Int,
         val discordOk: Int,
         val discordTotal: Int,
-        val averageMs: Long
+        val averageMs: Long,
+        val video: VideoReport? = null
     )
 
     suspend fun stopRunningVpnForTests(): Boolean = withContext(Dispatchers.IO) {
@@ -479,13 +665,17 @@ class StrategyTester(private val context: Context) {
 
     suspend fun probeStrategy(strategy: String): StrategyProbeResult = withContext(Dispatchers.IO) {
         val discordHosts = discordProbeHostsFor(includeEchHost(), includeDiscordHosts())
-        val empty = StrategyProbeResult(0, YOUTUBE_PROBE_HOSTS.size, 0, discordHosts.size, -1L)
-        runWithStrategy(strategy, empty) { port ->
-            coroutineScope {
-                val hosts = YOUTUBE_PROBE_HOSTS + discordHosts
-                val times = hosts.map { host -> async(Dispatchers.IO) { timedReachability(host, port) } }.awaitAll()
-                val youtubeTimes = times.take(YOUTUBE_PROBE_HOSTS.size)
-                val discordTimes = times.drop(YOUTUBE_PROBE_HOSTS.size)
+        val youtubeHosts = replaceVideoHosts(YOUTUBE_PROBE_HOSTS, liveVideoHosts().take(1))
+        val withVideo = videoInCheck()
+        val empty = StrategyProbeResult(0, youtubeHosts.size, 0, discordHosts.size, -1L)
+        runWithStrategy(strategy, empty, asInVpn = withVideo) { port ->
+            val sites = coroutineScope {
+                val hosts = youtubeHosts + discordHosts
+                val times = if (ScanSize.enabled(context.getPreferences())) timeSites(hosts, port)
+                else hosts.map { host -> async(Dispatchers.IO) { timedReachability(host, port) } }.awaitAll()
+                com.rupleide.netfix.core.debug.YoutubeTrace.log("сайты при проверке способа: ${hosts.zip(times).joinToString { (host, ms) -> if (ms >= 0) "$host $ms мс" else "$host ⚠ нет" }}")
+                val youtubeTimes = times.take(youtubeHosts.size)
+                val discordTimes = times.drop(youtubeHosts.size)
                 val okTimes = (youtubeTimes + discordTimes).filter { it >= 0 }
                 StrategyProbeResult(
                     youtubeOk = youtubeTimes.count { it >= 0 },
@@ -495,6 +685,7 @@ class StrategyTester(private val context: Context) {
                     averageMs = if (okTimes.isEmpty()) -1L else okTimes.average().toLong()
                 )
             }
+            if (withVideo) sites.copy(video = videoProbe().check(port)) else sites
         }
     }
 
@@ -510,13 +701,13 @@ class StrategyTester(private val context: Context) {
         }
         runWithStrategy(strategy, DeepMeasure(0, sites.size, null)) { port ->
             val passed = countFullyReachableSites(sites, port, if (full) FULL_SITE_TIMEOUT_MS else QUICK_SITE_TIMEOUT_MS)
-            val stream = if (full && passed > 0) probeVideoStream(port) else null
+            val stream = if (full && passed > 0) videoResult(port) else null
             DeepMeasure(passed, sites.size, stream)
         }
     }
 
     suspend fun <T> withStrategyPort(strategy: String, fallback: T, block: suspend (Int) -> T): T = withContext(Dispatchers.IO) {
-        runWithStrategy(strategy, fallback, block)
+        runWithStrategy(strategy, fallback, check = block)
     }
 
     suspend fun probeHosts(strategy: String, hosts: List<String>): Map<String, Boolean> = withContext(Dispatchers.IO) {
@@ -577,6 +768,63 @@ class StrategyTester(private val context: Context) {
         }.awaitAll().count { it }
     }
 
+    private suspend fun timeSites(sites: List<String>, port: Int): List<Long> {
+        val started = System.nanoTime()
+        fun elapsedMs() = (System.nanoTime() - started) / 1_000_000
+        val dropped = java.util.concurrent.atomic.AtomicBoolean(false)
+        val finished = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        val checks = kotlinx.coroutines.CoroutineScope(Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+        try {
+            sites.forEach { site ->
+                checks.launch {
+                    val opened = isSiteFullyReachable(site, port, FULL_SITE_TIMEOUT_MS) { dropped.get() }
+                    finished[site] = if (opened) elapsedMs() else -1L
+                }
+            }
+            while (finished.size < sites.size) {
+                val answered = finished.values.filter { it >= 0 }
+                if (elapsedMs() >= ScanSize.giveUpAfter(answered, sites.size, FULL_SITE_TIMEOUT_MS + 1_000L)) break
+                delay(CUTOFF_POLL_MS)
+            }
+        } finally {
+            dropped.set(true)
+            checks.cancel()
+        }
+        return sites.map { finished[it] ?: -1L }
+    }
+
+    private suspend fun countUntilCutoff(sites: List<String>, proxyPort: Int, strategy: String, cutoff: QuickCutoff): Int {
+        val started = System.nanoTime()
+        fun elapsedMs() = (System.nanoTime() - started) / 1_000_000
+        val dropped = java.util.concurrent.atomic.AtomicBoolean(false)
+        val finished = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        val checks = kotlinx.coroutines.CoroutineScope(Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+        try {
+            sites.forEach { site ->
+                checks.launch {
+                    val opened = isSiteFullyReachable(site, proxyPort, QUICK_SITE_TIMEOUT_MS, QUICK_BODY_BYTES) { dropped.get() }
+                    finished[site] = if (opened) elapsedMs() else -1L
+                }
+            }
+            while (finished.size < sites.size) {
+                val answered = finished.toMap().filterValues { it >= 0 }
+                val now = elapsedMs()
+                if (sites.all { finished.containsKey(it) || now >= cutoff.limitFor(strategy, it, answered) }) break
+                delay(CUTOFF_POLL_MS)
+            }
+        } finally {
+            dropped.set(true)
+            checks.cancel()
+        }
+        val results = finished.toMap()
+        val answered = results.filterValues { it >= 0 }
+        cutoff.record(answered, sites.size)
+        sites.filter { it !in results }.forEach { site ->
+            reportCheckFailure(site, ScanFailureReason.CONNECTION_TIMEOUT, "нет ответа за ${elapsedMs()} мс", BlockKind.Timeout)
+        }
+        return answered.size
+    }
+
     private val activeConnections: MutableSet<HttpURLConnection> =
         java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>())
 
@@ -594,23 +842,26 @@ class StrategyTester(private val context: Context) {
 
     var finalistVideo: Map<String, Boolean> = emptyMap()
         private set
+    var mainVideoServerAnswered = false
+        private set
 
-    private fun reportCheckFailure(site: String, reason: ScanFailureReason, detail: String) {
+    private fun reportCheckFailure(site: String, reason: ScanFailureReason, detail: String, kind: BlockKind) {
         if (reason == ScanFailureReason.CHECK_ABORTED) return
+        BlockStats.add(kind)
         Log.d("StrategyTester", ScanFailureReason.formatLogLine(site, reason, detail, diagnosticStrategy))
     }
 
     private val secureResolveFallback: Boolean
         get() = CompatibilityManager.scanSecureResolveEnabled(context.getPreferences())
 
-    private fun isSiteFullyReachable(site: String, proxyPort: Int, timeoutMs: Int): Boolean {
+    private fun isSiteFullyReachable(site: String, proxyPort: Int, timeoutMs: Int, bodyLimit: Long? = null, dropped: () -> Boolean = { false }): Boolean {
         var hostUnreachable = false
-        if (siteFullyReachableOnce(site, proxyPort, timeoutMs, resolved = false) { hostUnreachable = ScanResolve.isHostUnreachable(it) }) return true
-        if (!secureResolveFallback || !hostUnreachable) return false
-        return siteFullyReachableOnce(site, proxyPort, timeoutMs, resolved = true) {}
+        if (siteFullyReachableOnce(site, proxyPort, timeoutMs, resolved = false, bodyLimit, dropped) { hostUnreachable = ScanResolve.isHostUnreachable(it) }) return true
+        if (!secureResolveFallback || !hostUnreachable || dropped()) return false
+        return siteFullyReachableOnce(site, proxyPort, timeoutMs, resolved = true, bodyLimit, dropped) {}
     }
 
-    private fun siteFullyReachableOnce(site: String, proxyPort: Int, timeoutMs: Int, resolved: Boolean, onError: (Throwable) -> Unit): Boolean {
+    private fun siteFullyReachableOnce(site: String, proxyPort: Int, timeoutMs: Int, resolved: Boolean, bodyLimit: Long?, dropped: () -> Boolean, onError: (Throwable) -> Unit): Boolean {
         val socksProxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", proxyPort))
         var connection: HttpURLConnection? = null
         var responseCode = -1
@@ -623,8 +874,9 @@ class StrategyTester(private val context: Context) {
             connection.setRequestProperty("Connection", "close")
 
             responseCode = connection.responseCode
-            val declaredLength = connection.contentLengthLong
-            val readLimit = if (declaredLength > 0) declaredLength else MAX_BODY_BYTES_WITHOUT_LENGTH
+            val fullLength = connection.contentLengthLong
+            val declaredLength = if (bodyLimit != null && fullLength > bodyLimit) bodyLimit else fullLength
+            val readLimit = if (declaredLength > 0) declaredLength else bodyLimit ?: MAX_BODY_BYTES_WITHOUT_LENGTH
             var receivedLength = 0L
             var bodyError: java.io.IOException? = null
             try {
@@ -641,18 +893,20 @@ class StrategyTester(private val context: Context) {
             } catch (e: java.io.IOException) {
                 bodyError = e
             }
-            val complete = declaredLength <= 0L || receivedLength >= declaredLength
-            if (!complete) {
+            val strict = CompatibilityManager.strictPageCheckEnabled(context.getPreferences())
+            val complete = isBodyComplete(declaredLength, receivedLength, bodyError != null, strict)
+            if (!complete && !dropped()) {
                 reportCheckFailure(
                     site,
                     ScanFailureReason.forIncompleteResponse(responseCode, bodyError),
-                    "HTTP $responseCode, получено $receivedLength из $declaredLength байт" + (bodyError?.let { ", ${it}" } ?: "")
+                    "HTTP $responseCode, получено $receivedLength из ${if (declaredLength > 0) declaredLength.toString() else "неизвестно"} байт" + (bodyError?.let { ", ${it}" } ?: ""),
+                    BlockKind.of(bodyError, receivedLength)
                 )
             }
             complete
         } catch (e: Exception) {
             onError(e)
-            reportCheckFailure(site, ScanFailureReason.fromThrowable(e), (if (resolved) "через DoH: " else "") + e.toString())
+            if (!dropped()) reportCheckFailure(site, ScanFailureReason.fromThrowable(e), (if (resolved) "через DoH: " else "") + e.toString(), BlockKind.of(e, 0L))
             false
         } finally {
             connection?.let { activeConnections.remove(it) }

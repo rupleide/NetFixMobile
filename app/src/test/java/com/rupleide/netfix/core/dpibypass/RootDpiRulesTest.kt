@@ -17,7 +17,11 @@ class RootDpiRulesTest {
         assertTrue(routing.all { "-o 'wlan0'" in it || "-o 'rmnet_data0'" in it })
         assertFalse(script.contains("tun0"))
         assertFalse(script.contains("--uid-owner 10400"))
-        assertTrue(script.contains("--dports 80,443 -j REDIRECT --to-ports 11080"))
+        assertTrue(script.contains("-p tcp --dport 80 -j REDIRECT --to-ports 11080"))
+        assertTrue(script.contains("-p tcp --dport 443 -j REDIRECT --to-ports 11080"))
+        assertTrue(script.contains("-p tcp --dport 80 -j REJECT --reject-with tcp-reset"))
+        assertTrue(script.contains("-p tcp --dport 443 -j REJECT --reject-with tcp-reset"))
+        assertFalse(script.contains("multiport"))
         assertTrue(script.contains("--dport 443 -j REJECT"))
         assertTrue(script.contains("-d 127.0.0.0/8 -j RETURN"))
     }
@@ -26,7 +30,7 @@ class RootDpiRulesTest {
         val lines = rules.cleanup().lines().filter { "iptables" in it || "ip6tables" in it }
         assertTrue(lines.all { "NFX_ROOT_10400" in it })
         assertFalse(lines.any { "-F OUTPUT" in it || "-X OUTPUT" in it || "-P " in it })
-        assertTrue(rules.guardian("/test/root-dpi.lock").contains("cleanup || status=1"))
+        assertTrue(rules.guardian("/test/root-dpi.lock").contains("cleanup || status=76;"))
         assertTrue(rules.guardian("/test/root-dpi.lock").endsWith("while IFS= read -r command; do :; done\n"))
     }
 

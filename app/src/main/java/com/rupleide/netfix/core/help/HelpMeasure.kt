@@ -1,16 +1,15 @@
 package com.rupleide.netfix.core.help
 
 import android.content.Context
-import com.rupleide.netfix.core.dpibypass.AppListMode
 import com.rupleide.netfix.core.dpibypass.ServiceManager
 import com.rupleide.netfix.core.dpibypass.StrategyTestManager
 import com.rupleide.netfix.core.dpibypass.StrategyTester
 import com.rupleide.netfix.core.dpibypass.StreamChunkProbe
 import com.rupleide.netfix.core.dpibypass.StreamProbeResult
-import com.rupleide.netfix.core.dpibypass.appListMode
+import com.rupleide.netfix.core.dpibypass.VideoSpeed
 import com.rupleide.netfix.core.dpibypass.currentNetworkKind
 import com.rupleide.netfix.core.dpibypass.getPreferences
-import com.rupleide.netfix.core.dpibypass.selectedAppsWithDefaults
+import com.rupleide.netfix.core.dpibypass.goesThroughNetFix
 import com.rupleide.netfix.core.tgproxy.NativeProxy
 import com.rupleide.netfix.core.tgproxy.TgProxyController
 import com.rupleide.netfix.core.tgproxy.TgProxyStatsSample
@@ -30,24 +29,29 @@ data class HelpScore(
     val short: String = "",
     val caption: String = "",
     val partial: Boolean = false,
-    val needsPlaybackCheck: Boolean = false
-)
+    val needsPlaybackCheck: Boolean = false,
+    val problem: String? = null
+) {
+    val full: String get() = if (problem == null) text else "$text. $problem"
+}
 
 object HelpMeasure {
     private const val VIDEO_TIMEOUT_MS = 8_000
     private const val RECHECK_DELAY_MS = 1_500L
     const val GOOD_VIDEO_KBPS = 700L
+    private const val UHD_VIDEO_KBPS = 3_000L
     private const val QHD_VIDEO_KBPS = 1_500L
     private const val HD_VIDEO_KBPS = 350L
 
     fun videoQualityFor(kbps: Long): String = when {
-        kbps >= QHD_VIDEO_KBPS -> "этого хватает даже для 1440p"
+        kbps >= UHD_VIDEO_KBPS -> "этого хватает даже для 4K"
+        kbps >= QHD_VIDEO_KBPS -> "этого хватает для 1440p"
         kbps >= GOOD_VIDEO_KBPS -> "этого хватает для 1080p"
         kbps >= HD_VIDEO_KBPS -> "этого хватает только для 720p"
         else -> "этого мало даже для 720p"
     }
 
-    internal fun withYoutubeVideo(sites: HelpScore, video: StreamProbeResult?): HelpScore {
+    internal fun withYoutubeVideo(sites: HelpScore, video: StreamProbeResult?, playerReason: String? = null): HelpScore {
         val sitesText = if (sites.success) "Сайты YouTube: ${sites.short}" else sites.text
         val videoText = when {
             video == null || video.failure?.startsWith("player:") == true -> "Видео проверить не удалось"
@@ -62,8 +66,31 @@ object HelpMeasure {
             success = sites.success && videoLoaded,
             text = "$sitesText. $videoText$fallbackText",
             partial = sites.partial || (sites.success && !videoLoaded),
-            needsPlaybackCheck = !videoLoaded
+            needsPlaybackCheck = !videoLoaded,
+            problem = listOfNotNull(sites.problem, if (videoLoaded) null else HelpFailures.video(video?.failure, playerReason))
+                .takeIf { it.isNotEmpty() }?.joinToString(". ")
         )
+    }
+
+    internal fun withCovers(score: HelpScore, cover: HelpCoverResult): HelpScore =
+        if (cover.loaded) {
+            score.copy(text = "${score.text}. Обложка загрузилась")
+        } else {
+            score.copy(
+                success = false,
+                partial = true,
+                needsPlaybackCheck = true,
+                problem = listOfNotNull(score.problem, "Обложки ${cover.text}").joinToString(". ")
+            )
+        }
+
+    private suspend fun playerReason(context: Context, video: StreamProbeResult?): String? {
+        if (video?.failure != "player: нет ссылки на поток") return null
+        return HelpProbes.onCurrentPath(context, null) { port ->
+            var reason: String? = null
+            StreamChunkProbe.streamUrl(HelpYoutubeExtras.proxyFor(port), VIDEO_TIMEOUT_MS) { if (reason == null) reason = it }
+            reason
+        }
     }
 
     fun kindFor(symptom: HelpSymptom, facts: HelpFacts?): HelpMeasureKind = when (symptom) {
@@ -72,6 +99,8 @@ object HelpMeasure {
         HelpSymptom.Discord -> HelpMeasureKind.DiscordHosts
         HelpSymptom.OtherApp, HelpSymptom.BrokeApp ->
             if (facts?.targetPackage?.let { HelpPlanner.knownAppHosts[it] } != null) HelpMeasureKind.AppHosts else HelpMeasureKind.None
+        HelpSymptom.TelegramApps ->
+            if (facts?.detail == HelpDetail.TelegramMiniApps) HelpMeasureKind.AppHosts else HelpMeasureKind.None
         HelpSymptom.TelegramNoConnect -> HelpMeasureKind.TelegramTraffic
         HelpSymptom.WontStart -> HelpMeasureKind.NetFixRunning
         HelpSymptom.ScanZero -> HelpMeasureKind.ScanFound
@@ -100,19 +129,21 @@ object HelpMeasure {
         label: String,
         hosts: List<String>,
         viaNetFix: Boolean,
-        failuresAlwaysSeen: Int? = null
+        failuresAlwaysSeen: Int? = null,
+        describe: ((Map<String, Boolean>) -> String?)? = null
     ): HelpScore? {
         suspend fun check(list: List<String>) =
-            if (viaNetFix) HelpProbes.checkHostsViaNetFix(context, list) else HelpProbes.checkHostsDirect(list)
+            if (viaNetFix) HelpProbes.inspectHostsViaNetFix(context, list) else HelpProbes.inspectHostsDirect(list)
         val first = check(hosts)
         if (first.isEmpty()) return null
-        val failed = first.filterValues { it != HostVerdict.Ok && it != HostVerdict.RegionBlocked }.keys.toList()
-        val verdicts = if (failed.isEmpty()) first else {
+        val failed = first.filterValues { it.verdict == HostVerdict.Blocked }.keys.toList()
+        val checks = if (failed.isEmpty()) first else {
             kotlinx.coroutines.delay(RECHECK_DELAY_MS)
             val second = check(failed)
-            com.rupleide.netfix.core.debug.AppDebugManager.i("Help", "Перепроверка ${failed.joinToString()}: ${second.entries.joinToString { "${it.key}=${it.value}" }}")
-            first + second.filterValues { it == HostVerdict.Ok }
+            com.rupleide.netfix.core.debug.AppDebugManager.i("Help", "Перепроверка ${failed.joinToString()}: ${second.entries.joinToString { "${it.key}=${it.value.verdict}${it.value.detail?.let { why -> " ($why)" }.orEmpty()}" }}")
+            first + second
         }
+        val verdicts = checks.mapValues { it.value.verdict }
         val ok = verdicts.values.count { it == HostVerdict.Ok }
         val required = verdicts.filterKeys { !optionalHost.containsMatchIn(it) }
         val requiredOk = required.values.all { it == HostVerdict.Ok }
@@ -120,9 +151,11 @@ object HelpMeasure {
         val path = if (viaNetFix) "Через NetFix" else "Без NetFix"
         val onlyEchFailed = verdicts[StrategyTester.ECH_PROBE_HOST]?.let { it != HostVerdict.Ok } == true &&
             verdicts.filterKeys { it != StrategyTester.ECH_PROBE_HOST }.values.all { it == HostVerdict.Ok }
+        val described = describe?.invoke(verdicts.mapValues { it.value == HostVerdict.Ok })
         val text = when {
-            verdicts.values.any { it == HostVerdict.RegionBlocked } -> "$label не пускает пользователей из России"
-            onlyEchFailed -> "Сервера $label открываются, но сеть режет ECH ($ok из ${verdicts.size}), из-за этого $label не грузится"
+            verdicts.values.any { it == HostVerdict.RegionBlocked } -> "$label отвечает, что ваша страна не подходит"
+            onlyEchFailed -> "$label открывается не полностью ($ok из ${verdicts.size}) и может не грузиться"
+            described != null -> "$path: $described"
             ok == verdicts.size || (requiredOk && required.isNotEmpty()) -> "$path $label открывается"
             asGoodAsBestScan -> "$path $label открывается, $ok из ${verdicts.size}, как у лучшего способа в проверке"
             ok == 0 -> "$path $label не открывается"
@@ -134,36 +167,69 @@ object HelpMeasure {
             text = text,
             short = "$ok/${verdicts.size}",
             caption = "серверов",
-            partial = ok in 1 until verdicts.size
+            partial = ok in 1 until verdicts.size,
+            problem = HelpFailures.describe(checks.filterValues { it.failure != HostFailure.Region })
         )
     }
 
-    suspend fun measure(context: Context, symptom: HelpSymptom, facts: HelpFacts?, telegramBaseline: TgProxyStatsSample?): HelpScore? {
+    suspend fun measure(context: Context, symptom: HelpSymptom, facts: HelpFacts?, telegramBaseline: TgProxyStatsSample?, explain: Boolean = false): HelpScore? {
+        val score = measureNow(context, symptom, facts, telegramBaseline, explain) ?: return null
+        val aboutYoutube = kindFor(symptom, facts) in setOf(HelpMeasureKind.YoutubeHosts, HelpMeasureKind.VideoSpeed)
+        return if (aboutYoutube) HelpSites.explain(score, HelpSites.youtubeLeftOut(context.getPreferences())) else score
+    }
+
+    private suspend fun measureNow(context: Context, symptom: HelpSymptom, facts: HelpFacts?, telegramBaseline: TgProxyStatsSample?, explain: Boolean): HelpScore? {
         val app = context.applicationContext
         return when (kindFor(symptom, facts)) {
             HelpMeasureKind.YoutubeHosts -> {
-                val hosts = StrategyTester.YOUTUBE_PROBE_HOSTS +
-                    if (symptom == HelpSymptom.Tv && facts?.smartTubeInstalled == true) StrategyTester.SMARTTUBE_HOSTS else emptyList()
-                val score = hostsScore(app, "YouTube", hosts, viaNetFix = true, failuresAlwaysSeen = youtubeFailuresInBestScan(app))
-                if (symptom == HelpSymptom.YoutubeDown && score != null) {
-                    withYoutubeVideo(score, videoSpeedCurrent(app))
+                val youtube = StrategyTester.YOUTUBE_PROBE_HOSTS
+                val smartTube = if (symptom == HelpSymptom.Tv && facts?.smartTubeInstalled == true) StrategyTester.SMARTTUBE_HOSTS else emptyList()
+                val describeTv: (Map<String, Boolean>) -> String? = { passed -> HelpAppHosts.describeTv(youtube, smartTube, passed) }
+                val score = hostsScore(
+                    app, "YouTube", youtube + smartTube, viaNetFix = true, failuresAlwaysSeen = youtubeFailuresInBestScan(app),
+                    describe = describeTv.takeIf { smartTube.isNotEmpty() }
+                )
+                val withVideo = if (symptom == HelpSymptom.YoutubeDown && score != null) {
+                    val video = videoSpeedCurrent(app)
+                    withYoutubeVideo(score, video, if (explain) playerReason(app, video) else null)
                 } else {
                     score
                 }
+                if (withVideo != null && facts?.detail == HelpDetail.YoutubeCovers) {
+                    HelpProbes.onCurrentPath(app, null) { port -> HelpYoutubeExtras.cover(port) }?.let { withCovers(withVideo, it) } ?: withVideo
+                } else {
+                    withVideo
+                }
             }
-            HelpMeasureKind.DiscordHosts -> hostsScore(app, "Discord", discordHosts(app), viaNetFix = true)
+            HelpMeasureKind.DiscordHosts -> hostsScore(app, "Discord", discordHosts(app), viaNetFix = true, describe = HelpAppHosts::describeDiscord)
             HelpMeasureKind.AppHosts -> {
-                val target = facts?.targetPackage ?: return null
-                val hosts = HelpPlanner.knownAppHosts[target] ?: return null
+                val target = facts?.targetPackage
+                val groups = HelpAppHosts.groupsFor(symptom, target, facts?.detail) ?: return null
                 val prefs = app.getPreferences()
-                val viaNetFix = prefs.appListMode() == AppListMode.AllTraffic || target in prefs.selectedAppsWithDefaults()
-                hostsScore(app, facts.targetLabel ?: "Приложение", hosts, viaNetFix)
+                val viaNetFix = target == null || prefs.goesThroughNetFix(target)
+                val label = if (symptom == HelpSymptom.TelegramApps) HelpAppHosts.MINI_APPS_LABEL else facts?.targetLabel ?: "Приложение"
+                hostsScore(app, label, groups.all, viaNetFix, describe = { passed -> HelpAppHosts.describeAi(target, passed) ?: HelpAppHosts.describe(label, groups, passed) })
             }
             HelpMeasureKind.VideoSpeed -> {
-                val result = videoSpeedCurrent(app) ?: return null
-                if (!result.loaded) {
+                val result = videoRateCurrent(app) ?: return null
+                if (result.loaded && result.speedKbps <= 0) {
+                    HelpScore(
+                        value = 0.0,
+                        success = false,
+                        text = "Видео загружается, но скорость замерить не вышло",
+                        partial = true,
+                        needsPlaybackCheck = true
+                    )
+                } else if (!result.loaded) {
                     com.rupleide.netfix.core.debug.AppDebugManager.i("Help", "Замер видео не удался: ${result.failure}")
-                    null
+                    HelpScore(
+                        value = 0.0,
+                        success = false,
+                        text = "Скорость видео замерить не вышло",
+                        partial = true,
+                        needsPlaybackCheck = true,
+                        problem = HelpFailures.video(result.failure, if (explain) playerReason(app, result) else null)
+                    )
                 } else {
                     val megabytes = result.speedKbps >= 1000
                     val speed = if (megabytes) String.format(java.util.Locale("ru"), "%.1f МБ/с", result.speedKbps / 1000.0) else "${result.speedKbps} КБ/с"
@@ -195,6 +261,16 @@ object HelpMeasure {
             HelpMeasureKind.None -> null
         }
     }
+
+    suspend fun videoRateCurrent(context: Context): StreamProbeResult? =
+        HelpProbes.onCurrentPath(context, null) { port -> rate(context, port) }
+
+    suspend fun videoRate(context: Context, strategy: String): StreamProbeResult? = withContext(Dispatchers.IO) {
+        StrategyTester(context.applicationContext).withStrategyPort(strategy, null) { port -> rate(context, port) }
+    }
+
+    private fun rate(context: Context, port: Int): StreamProbeResult =
+        VideoSpeed.measure(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)), VIDEO_TIMEOUT_MS, secureFallback(context), playerApiFallback(context))
 
     suspend fun videoSpeedCurrent(context: Context): com.rupleide.netfix.core.dpibypass.StreamProbeResult? =
         HelpProbes.onCurrentPath(context, null) { port ->

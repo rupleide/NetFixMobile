@@ -31,10 +31,15 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ProvideTextStyle
@@ -61,13 +66,23 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import com.rupleide.netfix.core.dpibypass.AppListMode
+import com.rupleide.netfix.core.dpibypass.SiteList
+import com.rupleide.netfix.core.dpibypass.getPreferences
 import com.rupleide.netfix.ui.components.Nf
+import com.rupleide.netfix.ui.components.NfBottomSheet
 import com.rupleide.netfix.ui.components.NfButton
 import com.rupleide.netfix.ui.components.NfButtonStyle
 import com.rupleide.netfix.ui.components.NfCheckbox
 import com.rupleide.netfix.ui.components.NfCornerAura
 import com.rupleide.netfix.ui.components.NfInputField
+import com.rupleide.netfix.ui.components.NfRow
+import com.rupleide.netfix.ui.components.NfSection
+import com.rupleide.netfix.ui.components.NfSegmented
+import com.rupleide.netfix.ui.components.NfValueTrailing
+import com.rupleide.netfix.ui.components.SiteListSheet
 import com.rupleide.netfix.ui.components.nfEnter
+import com.rupleide.netfix.ui.components.siteModeSummary
 import com.rupleide.netfix.ui.components.NfSwitch
 import com.rupleide.netfix.ui.components.nfFloat
 import com.rupleide.netfix.ui.components.safeBarsWithoutKeyboard
@@ -87,12 +102,20 @@ private val TilePalette = listOf(
 
 @Composable
 fun AppBypassScreen(
-    selectedOnly: Boolean,
-    onSelectedOnlyChange: (Boolean) -> Unit,
+    mode: AppListMode,
+    exceptAvailable: Boolean,
+    sitesAvailable: Boolean,
+    onModeChange: (AppListMode) -> Unit,
     installedApps: List<PackageInfo>,
+    systemApps: List<PackageInfo>,
     loaded: Boolean,
     failed: Boolean,
     selectedApps: Set<String>,
+    promotedApps: Set<String>,
+    onExclude: (Set<String>) -> Unit,
+    tvLauncher: String?,
+    onTvLauncherAnswer: (String, Boolean) -> Unit,
+    onSitesChanged: () -> Unit,
     onToggle: (String) -> Unit,
     onPickPopular: () -> Unit,
     onRetry: () -> Unit,
@@ -106,11 +129,17 @@ fun AppBypassScreen(
 
     BackHandler(onBack = onBack)
 
-    val entries by produceState<List<AppEntry>?>(initialValue = null, installedApps) {
+    val selectedOnly = mode == AppListMode.SelectedAppsOnly
+    val exceptSelected = mode == AppListMode.AllExceptSelected
+    val listShown = mode != AppListMode.AllTraffic
+    var showSystem by remember { mutableStateOf(false) }
+    var showSites by remember { mutableStateOf(false) }
+
+    val entries by produceState<List<AppEntry>?>(initialValue = null, installedApps, systemApps, showSystem, mode) {
         val initiallySelected = selectedApps
         value = withContext(Dispatchers.Default) {
             val pm = context.packageManager
-            installedApps
+            (installedApps + systemApps.filter { showSystem || it.packageName in initiallySelected })
                 .filter { it.packageName != context.packageName }
                 .map { pkg ->
                     val label = pkg.applicationInfo?.let { pm.getApplicationLabel(it).toString() } ?: pkg.packageName
@@ -118,19 +147,20 @@ fun AppBypassScreen(
                 }
                 .sortedWith(
                     compareByDescending<AppEntry> { it.packageName in initiallySelected }
+                        .thenByDescending { it.packageName in promotedApps }
                         .thenBy { it.label.lowercase() }
                 )
         }
     }
 
-    val installedSet = remember(installedApps) { installedApps.map { it.packageName }.toSet() }
+    val installedSet = remember(installedApps, systemApps) { (installedApps + systemApps).map { it.packageName }.toSet() }
     val savedSelectedCount = remember {
         context.getSharedPreferences(context.packageName + "_preferences", android.content.Context.MODE_PRIVATE)
             .getInt("selected_apps_installed_count", -1)
     }
     val selectedCount = when {
         loaded -> selectedApps.count { it in installedSet }
-        savedSelectedCount >= 0 -> savedSelectedCount
+        selectedOnly && savedSelectedCount >= 0 -> savedSelectedCount
         else -> selectedApps.size
     }
     val listState = rememberLazyListState()
@@ -196,7 +226,29 @@ fun AppBypassScreen(
                 }
                 item(key = "mode") {
                     Box(modifier = Modifier.nfEnter(1)) {
-                        ModeCard(selectedOnly, onSelectedOnlyChange)
+                        if (exceptAvailable) {
+                            ModeChoiceCard(mode, onModeChange)
+                        } else {
+                            ModeCard(selectedOnly) { onModeChange(if (it) AppListMode.SelectedAppsOnly else AppListMode.AllTraffic) }
+                        }
+                    }
+                }
+                if (sitesAvailable) {
+                    item(key = "sites") {
+                        val (sites, siteMode) = remember(showSites) {
+                            val prefs = context.getPreferences()
+                            SiteList.sites(prefs) to SiteList.mode(prefs)
+                        }
+                        NfSection(title = null, modifier = Modifier.nfEnter(2).padding(top = 12.dp)) {
+                            NfRow(
+                                title = "Сайты",
+                                newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.SITES_108,
+                                subtitle = if (sites.isEmpty()) "Если сайт ломается с обходом, добавьте его сюда" else siteModeSummary(siteMode),
+                                icon = Icons.Default.Language,
+                                onClick = { showSites = true },
+                                trailing = { NfValueTrailing(if (sites.isEmpty()) null else sites.size.toString()) }
+                            )
+                        }
                     }
                 }
                 item(key = "header") {
@@ -211,12 +263,12 @@ fun AppBypassScreen(
                         when {
                             failed -> Unit
                             !loaded || entries == null -> Text("Загружаем…", color = Nf.Bright, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            selectedOnly -> Text("Выбрано $selectedCount", color = Nf.TextSub, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            listShown -> Text(if (exceptSelected) "Исключено $selectedCount" else "Выбрано $selectedCount", color = Nf.TextSub, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         }
                     }
                 }
 
-                if (selectedOnly && loaded && !failed && entries != null) {
+                if (listShown && loaded && !failed && entries != null) {
                     item(key = "search") {
                         NfInputField(
                             value = query,
@@ -262,12 +314,13 @@ fun AppBypassScreen(
                             onAction = onRetry
                         )
                     }
-                    !selectedOnly -> item(key = "notNeeded") {
+                    !listShown -> item(key = "notNeeded") {
                         StateCard(
                             icon = Icons.Default.Search,
                             accent = null,
                             title = "Список не нужен",
-                            subtitle = "Обход включён для всех приложений. Включите переключатель выше, чтобы выбрать только нужные.",
+                            subtitle = if (exceptAvailable) "Обход включён для всех приложений. Выше можно выбрать другой вариант."
+                                else "Обход включён для всех приложений. Включите переключатель выше, чтобы выбрать только нужные.",
                             actionText = null,
                             actionStyle = NfButtonStyle.Secondary,
                             onAction = {}
@@ -279,25 +332,47 @@ fun AppBypassScreen(
                     else -> {
                         if (list.isEmpty() && needle.isNotEmpty()) {
                             item(key = "noResults") {
-                                StateCard(
-                                    icon = Icons.Default.Search,
-                                    accent = null,
-                                    title = "Ничего не найдено",
-                                    subtitle = "Попробуйте другое название или пакет приложения.",
-                                    actionText = null,
-                                    actionStyle = NfButtonStyle.Secondary,
-                                    onAction = {}
-                                )
+                                Column(modifier = Modifier.padding(bottom = 12.dp)) {
+                                    StateCard(
+                                        icon = Icons.Default.Search,
+                                        accent = null,
+                                        title = "Ничего не найдено",
+                                        subtitle = "Попробуйте другое название или пакет приложения.",
+                                        actionText = null,
+                                        actionStyle = NfButtonStyle.Secondary,
+                                        onAction = {}
+                                    )
+                                }
                             }
                         }
-                        if (selectedCount == 0 && needle.isEmpty()) {
+                        val toSuggest = if (exceptSelected && selectedCount == 0 && needle.isEmpty()) {
+                            entries.orEmpty().filter { it.packageName in promotedApps }
+                        } else {
+                            emptyList()
+                        }
+                        if (toSuggest.isNotEmpty()) {
+                            item(key = "suggest") {
+                                Column(modifier = Modifier.padding(bottom = 12.dp)) {
+                                    StateCard(
+                                        icon = Icons.Default.Search,
+                                        accent = null,
+                                        title = "Исключить банки и магазины?",
+                                        subtitle = "Они обычно работают без обхода: " + toSuggest.joinToString(", ") { it.label },
+                                        actionText = "Исключить",
+                                        actionStyle = NfButtonStyle.Secondary,
+                                        onAction = { onExclude(toSuggest.map { it.packageName }.toSet()) }
+                                    )
+                                }
+                            }
+                        }
+                        if (selectedOnly && selectedCount == 0 && needle.isEmpty()) {
                             item(key = "empty") {
                                 Column(modifier = Modifier.padding(bottom = 12.dp)) {
                                     StateCard(
                                         icon = Icons.Default.Search,
                                         accent = null,
                                         title = "Ничего не выбрано",
-                                        subtitle = "Отметьте приложения, которые нужно ускорить.",
+                                        subtitle = "Отметьте приложения, для которых нужен обход.",
                                         actionText = "Выбрать популярные",
                                         actionStyle = NfButtonStyle.Secondary,
                                         onAction = onPickPopular
@@ -305,11 +380,17 @@ fun AppBypassScreen(
                                 }
                             }
                         }
+                        val systemRow = systemApps.isNotEmpty()
+                        if (systemRow) {
+                            item(key = "system") {
+                                SystemAppsRow(showSystem, last = list.isEmpty()) { showSystem = !showSystem }
+                            }
+                        }
                         itemsIndexed(list, key = { _, entry -> entry.packageName }) { index, entry ->
                             AppRow(
                                 entry = entry,
                                 checked = entry.packageName in selectedApps,
-                                first = index == 0,
+                                first = index == 0 && !systemRow,
                                 last = index == list.lastIndex,
                                 onToggle = { onToggle(entry.packageName) }
                             )
@@ -317,7 +398,87 @@ fun AppBypassScreen(
                     }
                 }
             }
+            SiteListSheet(visible = showSites, onDismiss = { showSites = false }, onChanged = onSitesChanged)
+            NfBottomSheet(
+                visible = tvLauncher != null,
+                onDismiss = { tvLauncher?.let { onTvLauncherAnswer(it, false) } },
+                icon = Icons.Default.Tv,
+                title = "Главный экран ТВ",
+                subtitle = "Карточки SmartTube показывает он, а не SmartTube. Если они пустые, добавьте его в список",
+                closeLabel = "Не нужно"
+            ) { entry ->
+                NfButton(
+                    text = "Добавить",
+                    style = NfButtonStyle.Secondary,
+                    modifier = entry(0),
+                    onClick = { tvLauncher?.let { onTvLauncherAnswer(it, true) } }
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun ModeChoiceCard(mode: AppListMode, onChange: (AppListMode) -> Unit) {
+    val shape = RoundedCornerShape(24.dp)
+    val choices = listOf(AppListMode.SelectedAppsOnly, AppListMode.AllExceptSelected, AppListMode.AllTraffic)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Nf.Glass)
+            .border(1.dp, Nf.Line, shape)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = when (mode) {
+                AppListMode.SelectedAppsOnly -> "Обход только для нужных приложений"
+                AppListMode.AllExceptSelected -> "Обход для всех, кроме отмеченных"
+                AppListMode.AllTraffic -> "Обход для всех приложений"
+            },
+            color = Nf.Text,
+            fontWeight = FontWeight.Bold,
+            fontSize = 17.sp,
+            lineHeight = 22.sp
+        )
+        if (mode == AppListMode.SelectedAppsOnly) ModePill("Рекомендуется", recommended = true)
+        Text(
+            text = when (mode) {
+                AppListMode.SelectedAppsOnly -> "Банки и игры не затрагиваются."
+                AppListMode.AllExceptSelected -> "Отмеченные приложения идут без обхода."
+                AppListMode.AllTraffic -> "Обход применяется ко всем приложениям."
+            },
+            color = Nf.TextSub,
+            fontWeight = FontWeight.Medium,
+            fontSize = 14.sp,
+            lineHeight = 20.sp
+        )
+        NfSegmented(
+            options = listOf("Нужные", "Все, кроме", "Все"),
+            selectedIndex = choices.indexOf(mode),
+            onSelect = { onChange(choices[it]) },
+            modifier = Modifier.padding(top = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun ModePill(text: String, recommended: Boolean) {
+    Box(
+        modifier = Modifier
+            .height(24.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (recommended) Nf.Green.copy(alpha = 0.14f) else Color(0x12FFFFFF))
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = if (recommended) Nf.GreenText else Nf.TextSub,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp
+        )
     }
 }
 
@@ -339,27 +500,13 @@ private fun ModeCard(selectedOnly: Boolean, onChange: (Boolean) -> Unit) {
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                "Ускорять только нужные приложения",
+                "Обход только для нужных приложений",
                 color = Nf.Text,
                 fontWeight = FontWeight.Bold,
                 fontSize = 17.sp,
                 lineHeight = 22.sp
             )
-            Box(
-                modifier = Modifier
-                    .height(24.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (selectedOnly) Nf.Green.copy(alpha = 0.14f) else Color(0x12FFFFFF))
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (selectedOnly) "Рекомендуется" else "Все приложения",
-                    color = if (selectedOnly) Nf.GreenText else Nf.TextSub,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp
-                )
-            }
+            ModePill(if (selectedOnly) "Рекомендуется" else "Все приложения", recommended = selectedOnly)
             Text(
                 text = if (selectedOnly) "Банки и игры не затрагиваются." else "Обход применяется ко всем приложениям.",
                 color = Nf.TextSub,
@@ -489,6 +636,42 @@ private fun AppRow(entry: AppEntry, checked: Boolean, first: Boolean, last: Bool
             )
         }
         NfCheckbox(checked = checked)
+    }
+}
+
+@Composable
+private fun SystemAppsRow(shown: Boolean, last: Boolean, onToggle: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .listRowFrame(first = true, last = last)
+            .nfTvFocus(corner = 0.dp, grow = 1f)
+            .clickable(onClick = onToggle)
+            .heightIn(min = 64.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x0FFFFFFF)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Android, contentDescription = null, tint = Nf.Text, modifier = Modifier.size(20.dp))
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Системные приложения", color = Nf.Text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp)
+            Text(
+                text = if (shown) "Показаны в списке" else "Скрыты из списка",
+                color = Nf.TextSub,
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+        }
+        NfSwitch(
+            checked = shown,
+            onCheckedChange = { onToggle() },
+            modifier = if (LocalIsTv.current) Modifier.focusProperties { canFocus = false } else Modifier
+        )
     }
 }
 

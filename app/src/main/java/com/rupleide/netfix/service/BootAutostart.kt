@@ -3,7 +3,7 @@ package com.rupleide.netfix.service
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
-import android.util.Log
+import com.rupleide.netfix.core.debug.AppDebugManager as Log
 import com.rupleide.netfix.core.dpibypass.ServiceManager
 import com.rupleide.netfix.core.tgproxy.TgProxyController
 import com.rupleide.netfix.data.Mode

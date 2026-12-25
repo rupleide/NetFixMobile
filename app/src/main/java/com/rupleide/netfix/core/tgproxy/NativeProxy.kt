@@ -22,6 +22,8 @@ interface ProxyLibrary : Library {
     fun SetDirectFastFail(enabled: Int)
     fun SetTgCfFirst(enabled: Int)
     fun SetTgCfFailover(enabled: Int)
+    fun SetTgEarlyRetry(enabled: Int)
+    fun SetTgFasterFallback(enabled: Int)
     fun GetSecretWithPrefix(): Pointer?
     fun GetStats(): Pointer?
     fun TakeLogs(): Pointer?
@@ -98,6 +100,20 @@ object NativeProxy {
     fun setTgCfFailover(enabled: Boolean) {
         try {
             ProxyLibrary.INSTANCE.SetTgCfFailover(if (enabled) 1 else 0)
+        } catch (_: UnsatisfiedLinkError) {
+        }
+    }
+
+    fun setTgEarlyRetry(enabled: Boolean) {
+        try {
+            ProxyLibrary.INSTANCE.SetTgEarlyRetry(if (enabled) 1 else 0)
+        } catch (_: UnsatisfiedLinkError) {
+        }
+    }
+
+    fun setTgFasterFallback(enabled: Boolean) {
+        try {
+            ProxyLibrary.INSTANCE.SetTgFasterFallback(if (enabled) 1 else 0)
         } catch (_: UnsatisfiedLinkError) {
         }
     }

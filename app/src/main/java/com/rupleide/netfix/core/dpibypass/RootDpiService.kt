@@ -14,6 +14,7 @@ import android.widget.Toast
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.rupleide.netfix.R
+import com.rupleide.netfix.core.compat.CompatibilityManager
 import com.rupleide.netfix.data.*
 import com.rupleide.netfix.core.debug.AppDebugManager as Log
 import kotlinx.coroutines.*
@@ -24,7 +25,7 @@ import java.net.Socket
 
 class RootDpiService : LifecycleService() {
     private val mutex = Mutex()
-    private val proxy = ByeDpiProxy()
+    private var proxy = ByeDpiProxy("режим root")
     private var proxyJob: Job? = null
     private var root: RootDpiSession? = null
     private var monitor: Job? = null
@@ -141,12 +142,19 @@ class RootDpiService : LifecycleService() {
         }
         require("--" !in args) { "Root mode does not support an argument terminator" }
         val fastFailArgs = VideoFastFail.extraArgs(this, args)
-        val cascadeArgs = VideoCascade.leadingArgs(this)
-        val withCascade = if (cascadeArgs.isEmpty() || args.isEmpty()) args else arrayOf(args[0]) + cascadeArgs + args.drop(1)
+        val cascadeArgs = LeadingGroups.tcpArgs(this, args.toList())
+        val sitePlan = SiteList.plan(preferences, args.toList())
+        if (sitePlan.unsupported) Log.w("RootDpiService", "Список сайтов не применён: способ записан непривычно")
+        val leading = sitePlan.leadingArgs(emptyList(), cascadeArgs)
+        val planned = sitePlan.strategy.toTypedArray()
+        val withCascade = if (leading.isEmpty() || planned.isEmpty()) planned else arrayOf(planned[0]) + leading + planned.drop(1)
         val rootArgs = withCascade + arrayOf("--ip", "127.0.0.1", "--port", PORT.toString(), "--transparent") +
             CloudflareUnfreeze.extraArgs(this) + fastFailArgs + VideoCascade.extraArgs(this, args, fastFailArgs)
+        val clean = CompatibilityManager.cleanRestartEnabled(preferences)
+        if (clean || !proxy.canStart) proxy = ByeDpiProxy("режим root")
+        val core = proxy
         proxyJob = lifecycleScope.launch(Dispatchers.IO) {
-            val result = proxy.startProxyTakingOver(ByeDpiProxyCmdPreferences(rootArgs))
+            val result = core.startProxyTakingOver(ByeDpiProxyCmdPreferences(rootArgs), cleanTakeover = clean)
             if (isConnected) lifecycleScope.launch(Dispatchers.Main) {
                 mutex.withLock { fail(IllegalStateException("ByeDPI stopped: $result")) }
             }
@@ -189,7 +197,11 @@ class RootDpiService : LifecycleService() {
         try { root?.close() } finally {
             root = null
             val job = proxyJob
-            if (job != null) proxy.stopProxy()
+            if (job != null && CompatibilityManager.cleanRestartEnabled(getPreferences())) {
+                check(stopUntilFinished(job) { proxy.requestStop() }) { "ByeDPI did not stop" }
+            } else if (job != null) {
+                proxy.stopProxy()
+            }
             job?.cancel()
             if (withTimeoutOrNull(2000) { job?.join(); true } != true) {
                 proxy.jniForceClose()
@@ -238,7 +250,9 @@ class RootDpiService : LifecycleService() {
         try { root?.disconnect() } catch (e: Exception) { Log.e("RootDpiService", "Closing root pipe failed", e) }
         root = null
         monitor?.cancel()
-        if (proxyJob != null) proxy.stopProxy()
+        if (proxyJob != null) {
+            if (CompatibilityManager.cleanRestartEnabled(getPreferences())) proxy.stopInBackground() else proxy.stopProxy()
+        }
         proxyJob?.cancel()
         if (ownsStatus) updateStatus(false)
         isAlive = false

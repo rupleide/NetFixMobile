@@ -110,9 +110,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.unit.sp
 import com.rupleide.netfix.R
 import com.rupleide.netfix.core.dpibypass.StrategyTestManager
+import com.rupleide.netfix.core.dpibypass.WarpBackup
 import com.rupleide.netfix.core.dpibypass.StrategyTester
 import com.rupleide.netfix.core.dpibypass.currentNetworkKind
 import com.rupleide.netfix.data.OnboardingStep
@@ -151,7 +154,9 @@ private class OnbRowData(
     val dimmed: Boolean = false,
     val iconRes: Int? = null,
     val iconColor: Color = Nf.Text,
-    val iconBg: Color = Color(0xFF242424)
+    val iconBg: Color = Color(0xFF242424),
+    val chosen: Boolean? = null,
+    val onClick: (() -> Unit)? = null
 )
 
 private fun OnbMood.color(): Color = when (this) {
@@ -166,6 +171,7 @@ private fun stepFromName(name: String): OnboardingStep = when (name) {
     "DeviceType" -> OnboardingStep.DeviceType
     "TelegramProxyQuestion" -> OnboardingStep.TelegramProxyQuestion
     "YoutubeBypassQuestion" -> OnboardingStep.YoutubeBypassQuestion
+    "TvMethodQuestion" -> OnboardingStep.TvMethodQuestion
     "StrategyTestingExisting" -> OnboardingStep.StrategyTestingExisting
     "StrategyTestingRunning" -> OnboardingStep.StrategyTestingRunning
     "StrategyTestingResult" -> OnboardingStep.StrategyTestingResult
@@ -178,7 +184,8 @@ private fun stepFromName(name: String): OnboardingStep = when (name) {
 private fun segmentOf(step: OnboardingStep): Int = when (step) {
     OnboardingStep.DeviceType -> 0
     OnboardingStep.TelegramProxyQuestion -> 1
-    OnboardingStep.YoutubeBypassQuestion -> 2
+    OnboardingStep.YoutubeBypassQuestion,
+    OnboardingStep.TvMethodQuestion -> 2
     OnboardingStep.StrategyTestingExisting,
     OnboardingStep.StrategyTestingRunning,
     OnboardingStep.StrategyTestingResult -> 3
@@ -200,6 +207,7 @@ fun OnboardingFlow(
     val density = LocalDensity.current
     val tv = LocalIsTv.current
     val compact = !tv && LocalConfiguration.current.screenHeightDp < 700
+    LaunchedEffect(Unit) { WarpBackup.refresh(context) }
 
     val onboardingStepSaver = Saver<OnboardingStep, String>(
         save = { it::class.java.simpleName },
@@ -337,6 +345,7 @@ fun OnboardingFlow(
                             onSetYoutubeBypass = { wantsYoutubeBypass = it },
                             isSmartTv = prefsOf(context).getBoolean("is_smart_tv", false)
                         )
+                        OnboardingStep.TvMethodQuestion -> TvMethodStep(onNavigate = ::navigateTo)
                         OnboardingStep.StrategyTestingExisting -> StrategyTestingExistingStep(onNavigate = ::navigateTo)
                         OnboardingStep.StrategyTestingRunning -> StrategyTestingRunningStep(
                             context = context,
@@ -897,6 +906,7 @@ private fun OnbRow(row: OnbRowData, modifier: Modifier = Modifier, rowHeight: Dp
         modifier = modifier
             .fillMaxWidth()
             .height(rowHeight)
+            .then(if (row.onClick != null) Modifier.selectable(selected = row.chosen == true, role = Role.RadioButton, onClick = row.onClick) else Modifier)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -937,7 +947,22 @@ private fun OnbRow(row: OnbRowData, modifier: Modifier = Modifier, rowHeight: Dp
                 )
             }
         }
-        OnbMarkBadge(row.mark)
+        if (row.chosen != null) OnbChoiceMark(row.chosen) else OnbMarkBadge(row.mark)
+    }
+}
+
+@Composable
+private fun OnbChoiceMark(chosen: Boolean) {
+    val fill by animateColorAsState(if (chosen) Nf.Bright else Color.Transparent, tween(180), label = "onbChoice")
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(fill)
+            .border(1.5.dp, if (chosen) Nf.Bright else Nf.Muted, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        if (chosen) Icon(OnbIcons.CheckSmall, null, tint = Nf.Bg, modifier = Modifier.size(13.dp))
     }
 }
 
@@ -1702,12 +1727,24 @@ private fun YoutubeBypassStep(
     val focusRequester = rememberPrimaryFocus(ready)
     var busy by remember { mutableStateOf(false) }
 
-    fun continueToScan() {
-        if (StrategyTestManager.testResults.isNotEmpty()) {
-            onNavigate(OnboardingStep.StrategyTestingExisting)
-        } else {
-            onNavigate(OnboardingStep.StrategyTestingRunning)
+    fun continueToScan() = onNavigate(scanStep(context))
+
+    fun continueOnTv() = if (WarpBackup.available(context)) onNavigate(OnboardingStep.TvMethodQuestion) else continueToScan()
+
+    val viaCloudflare = WarpBackup.enabled
+    val canBeQuick = remember(viaCloudflare) { !isSmartTv && WarpBackup.available(context) }
+    var quick by rememberSaveable { mutableStateOf(true) }
+    var waitingQuick by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(com.rupleide.netfix.ui.components.ScanInstead.agreed) { if (com.rupleide.netfix.ui.components.ScanInstead.takeAgreement()) quick = false }
+    LaunchedEffect(viaCloudflare, WarpBackup.sheetVisible, WarpBackup.scanRequested) {
+        if (WarpBackup.takeScanRequest()) {
+            waitingQuick = false
+            continueToScan()
+            return@LaunchedEffect
         }
+        if (!waitingQuick || WarpBackup.sheetVisible) return@LaunchedEffect
+        waitingQuick = false
+        if (viaCloudflare) onNavigate(OnboardingStep.AboutAndSupport)
     }
 
     OnbPage(
@@ -1717,6 +1754,16 @@ private fun YoutubeBypassStep(
             "YouTube в России заблокирован. NetFix включит обход для YouTube. Если видео не пойдёт, NetFix сам предложит SmartTube, а потом NoDpiTube."
         } else {
             "Без этого видео может не грузиться или зависать."
+        },
+        middle = {
+            if (canBeQuick) {
+                OnbRowCard(
+                    rows = listOf(
+                        OnbRowData(OnbIcons.Bolt, "Быстро", "До минуты, через Cloudflare", chosen = quick, onClick = { if (!busy) quick = true }),
+                        OnbRowData(OnbIcons.Refresh, "С подбором", "Если Cloudflare не помог", chosen = !quick, onClick = { if (!busy && quick) com.rupleide.netfix.ui.components.ScanInstead.ask() })
+                    )
+                )
+            }
         }
     ) {
         if (isSmartTv) {
@@ -1735,7 +1782,7 @@ private fun YoutubeBypassStep(
                         .apply()
                     com.rupleide.netfix.core.YoutubeClient.choose(context, null)
                     onSetYoutubeBypass(true)
-                    continueToScan()
+                    continueOnTv()
                 }
             )
             TvYoutubeCardButton(
@@ -1756,12 +1803,12 @@ private fun YoutubeBypassStep(
                     com.rupleide.netfix.core.update.UpdateManager.downloadLaterInBackground(context, "SmartTube", "smarttube.apk") {
                         com.rupleide.netfix.core.update.UpdateManager.getSmartTubeLatestUrl()
                     }
-                    continueToScan()
+                    continueOnTv()
                 }
             )
             TvYoutubeCardButton(
                 title = "NoDpiTube",
-                subtitle = "Тот же SmartTube со своим обходом блокировок. Выбирайте, если видео не идёт и через NetFix. NetFix скачает его, а установить нужно будет одним нажатием.",
+                subtitle = "SmartTube со своим обходом. Выбирайте, если видео не идёт через NetFix",
                 enabled = ready,
                 onClick = {
                     TvClientLadder.reset(prefsOf(context))
@@ -1785,12 +1832,21 @@ private fun YoutubeBypassStep(
                 enabled = ready && !busy,
                 modifier = Modifier.focusRequester(focusRequester),
                 onClick = {
-                    busy = true
                     prefsOf(context).edit().putBoolean("wants_youtube_bypass", true).apply()
                     onSetYoutubeBypass(true)
-                    scope.launch {
-                        delay(450)
-                        continueToScan()
+                    if (canBeQuick && quick) {
+                        if (viaCloudflare) {
+                            onNavigate(OnboardingStep.AboutAndSupport)
+                        } else {
+                            waitingQuick = true
+                            WarpBackup.startQuickly(context)
+                        }
+                    } else {
+                        busy = true
+                        scope.launch {
+                            delay(450)
+                            continueToScan()
+                        }
                     }
                 }
             )
@@ -1805,6 +1861,58 @@ private fun YoutubeBypassStep(
                 }
             )
         }
+    }
+}
+
+private fun scanStep(context: Context): OnboardingStep {
+    if (WarpBackup.enabled) WarpBackup.setOn(context, false)
+    return if (StrategyTestManager.testResults.isNotEmpty()) OnboardingStep.StrategyTestingExisting else OnboardingStep.StrategyTestingRunning
+}
+
+@Composable
+private fun TvMethodStep(onNavigate: (OnboardingStep) -> Unit) {
+    val context = LocalContext.current
+    val ready = rememberEnterGate()
+    val focusRequester = rememberPrimaryFocus(ready)
+    val viaCloudflare = WarpBackup.enabled
+    var waiting by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(com.rupleide.netfix.ui.components.ScanInstead.agreed) { if (com.rupleide.netfix.ui.components.ScanInstead.takeAgreement()) onNavigate(scanStep(context)) }
+    LaunchedEffect(viaCloudflare, WarpBackup.sheetVisible, WarpBackup.scanRequested) {
+        if (WarpBackup.takeScanRequest()) {
+            waiting = false
+            onNavigate(scanStep(context))
+            return@LaunchedEffect
+        }
+        if (!waiting || WarpBackup.sheetVisible) return@LaunchedEffect
+        waiting = false
+        if (viaCloudflare) onNavigate(OnboardingStep.AboutAndSupport)
+    }
+
+    OnbPage(
+        illustration = { OnbIllustration(OnbIcons.Bolt) },
+        title = "Как открывать YouTube?",
+        description = "Способ можно сменить потом на вкладке «Ютуб»."
+    ) {
+        TvYoutubeCardButton(
+            title = "Новый способ",
+            subtitle = "Быстро и надёжно, через Cloudflare",
+            enabled = ready,
+            modifier = Modifier.focusRequester(focusRequester),
+            onClick = {
+                if (viaCloudflare) {
+                    onNavigate(OnboardingStep.AboutAndSupport)
+                } else {
+                    waiting = true
+                    WarpBackup.startQuickly(context)
+                }
+            }
+        )
+        TvYoutubeCardButton(
+            title = "Старый способ",
+            subtitle = "С подбором, около 5 минут",
+            enabled = ready,
+            onClick = { com.rupleide.netfix.ui.components.ScanInstead.ask() }
+        )
     }
 }
 
@@ -1933,11 +2041,13 @@ private fun StrategyTestingExistingStep(onNavigate: (OnboardingStep) -> Unit) {
     }
 }
 
+private val scanProcessMark = System.nanoTime()
+
 private val ScanTips = listOf(
     "Можно свернуть приложение, проверка продолжится.",
     "Результат сохранится, повторять не нужно.",
     "Способ можно сменить в любой момент.",
-    "Проверка занимает 2-3 минуты.",
+    "Обычно проверка занимает несколько минут.",
     "Для Wi-Fi и мобильной сети способы свои."
 )
 
@@ -1959,31 +2069,33 @@ private fun StrategyTestingRunningStep(
     context: Context,
     onNavigate: (OnboardingStep) -> Unit
 ) {
-    var verifying by remember { mutableStateOf(false) }
+    var scanStartedIn by rememberSaveable { mutableStateOf(0L) }
+    var verifyStartedIn by rememberSaveable { mutableStateOf(0L) }
+    val verifying = verifyStartedIn == scanProcessMark
     LaunchedEffect(Unit) {
-        val job = StrategyTestManager.startTesting(context)
-        if (job != null) {
-            job.join()
-        } else {
-            while (StrategyTestManager.isTesting) {
-                delay(200)
-            }
+        if (scanStartedIn != scanProcessMark) {
+            verifyStartedIn = 0L
+            val job = StrategyTestManager.startTesting(context)
+            scanStartedIn = scanProcessMark
+            job?.join()
+        }
+        while (StrategyTestManager.isTesting) {
+            delay(200)
         }
         val kind = context.currentNetworkKind()
         if (!StrategyTestManager.hasConnectionError && StrategyTestManager.hasScanResults() && kind != null) {
-            verifying = true
             val verifyScope = if (kind == com.rupleide.netfix.core.dpibypass.NetworkKind.Wifi) {
                 StrategyTestManager.VerifyScope.Wifi
             } else {
                 StrategyTestManager.VerifyScope.Mobile
             }
-            val verifyJob = StrategyTestManager.startVerification(context, verifyScope)
-            if (verifyJob != null) {
-                verifyJob.join()
-            } else {
-                while (StrategyTestManager.isVerifying) {
-                    delay(200)
-                }
+            if (verifyStartedIn != scanProcessMark) {
+                val verifyJob = StrategyTestManager.startVerification(context, verifyScope)
+                verifyStartedIn = scanProcessMark
+                verifyJob?.join()
+            }
+            while (StrategyTestManager.isVerifying) {
+                delay(200)
             }
         }
         onNavigate(OnboardingStep.StrategyTestingResult)
@@ -2068,7 +2180,8 @@ private fun StrategyTestingRunningStep(
                         ScanPhase.Start -> "Соберём список способов для вашей сети."
                         ScanPhase.Search -> "Пробуем способы по очереди и меряем скорость."
                         ScanPhase.Refine -> "Перепроверяем самые быстрые, чтобы выбрать точно."
-                        ScanPhase.Verify -> "Смотрим, как лучшие способы открывают $targets."
+                        ScanPhase.Verify -> StrategyTestManager.steadySecond?.let { "Проверяем, не встаёт ли ролик: прошло $it с." }
+                            ?: "Смотрим, как лучшие способы открывают $targets."
                         ScanPhase.Stop -> "Включаем самый быстрый из найденных."
                     }
                 )
@@ -2389,15 +2502,15 @@ private fun StrategyTestingResultStep(onNavigate: (OnboardingStep) -> Unit) {
 
     when {
         isError -> OnbPage(
-            illustration = { OnbIllustration(OnbIcons.WifiOff, OnbMood.Error, dashedOuter = true, dots = emptyList()) },
-            title = "Нет интернета",
-            description = "Проверьте сеть и отключите другие VPN.",
+            illustration = { OnbIllustration(if (StrategyTestManager.scanErrorText == null) OnbIcons.WifiOff else OnbIcons.ShieldAlert, OnbMood.Error, dashedOuter = true, dots = emptyList()) },
+            title = if (StrategyTestManager.scanErrorText == null) "Нет интернета" else "Подбор остановлен",
+            description = StrategyTestManager.scanErrorText ?: "Проверьте сеть и отключите другие VPN.",
             middle = {
                 OnbRowCard(
                     rows = listOf(
                         OnbRowData(
                             icon = OnbIcons.Close,
-                            title = "Сеть недоступна",
+                            title = if (StrategyTestManager.scanErrorText == null) "Сеть недоступна" else "Подбор не закончен",
                             sub = "Проверено ${StrategyTestManager.currentTestIndex} из ${StrategyTestManager.totalStrategiesCount}",
                             iconColor = Nf.Red,
                             iconBg = Nf.Red.copy(alpha = 0.14f)
@@ -2426,6 +2539,7 @@ private fun StrategyTestingResultStep(onNavigate: (OnboardingStep) -> Unit) {
             val statusMatch = passedSitesRegex.find(status.trim())
             val noVideo = StrategyTestManager.scanVideoNowhere
             val partial = resultIsPartial(context) || noVideo
+            val offerCloudflare = noVideo && remember { WarpBackup.canOffer(context) } && !WarpBackup.enabled
             val sub = verifiedLine(context, strategy) ?: when {
                 statusMatch != null -> "Открыто ${statusMatch.groupValues[1]} из ${statusMatch.groupValues[2]}"
                 status.contains("мс") -> status.trim()
@@ -2441,11 +2555,11 @@ private fun StrategyTestingResultStep(onNavigate: (OnboardingStep) -> Unit) {
                     else -> "Способ найден"
                 },
                 description = if (noVideo) {
-                    "Лента YouTube откроется, но кусок видео не загрузился ни на одном способе. Проверьте ролик. Если не играет, откройте помощника, он предложит, что делать дальше."
+                    "YouTube откроется, но видео при проверке не загрузилось. Если ролик не играет, откройте вкладку «Ютуб»."
                 } else if (partial) {
-                    "Часть адресов не открылась. Проверить заново можно в настройках."
+                    "Часть адресов не открылась. Проверить заново можно на вкладке «Ютуб»."
                 } else {
-                    "Подобрали лучший для вашей сети. Сменить можно в настройках."
+                    "Подобрали лучший для вашей сети. Сменить можно на вкладке «Ютуб»."
                 },
                 middle = {
                     OnbRowCard(
@@ -2468,7 +2582,14 @@ private fun StrategyTestingResultStep(onNavigate: (OnboardingStep) -> Unit) {
                     modifier = Modifier.focusRequester(focusRequester),
                     onClick = { onNavigate(OnboardingStep.AboutAndSupport) }
                 )
-                if (partial) {
+                if (offerCloudflare) {
+                    NfButton(
+                        text = "Включить через Cloudflare",
+                        style = NfButtonStyle.Secondary,
+                        enabled = ready,
+                        onClick = { WarpBackup.ask() }
+                    )
+                } else if (partial && !(noVideo && WarpBackup.enabled)) {
                     NfButton(
                         text = "Проверить ещё раз",
                         style = NfButtonStyle.Secondary,
@@ -2481,7 +2602,7 @@ private fun StrategyTestingResultStep(onNavigate: (OnboardingStep) -> Unit) {
         else -> OnbPage(
             illustration = { OnbIllustration(OnbIcons.Shield, OnbMood.Neutral) },
             title = "Включили стандартный способ",
-            description = "Скорость не измерили. Проверить заново можно в настройках.",
+            description = "Скорость не измерили. Проверить заново можно на вкладке «Ютуб».",
             middle = {
                 OnbRowCard(
                     rows = listOf(
@@ -2518,12 +2639,12 @@ private fun AboutAndSupportStep(onNavigate: (OnboardingStep) -> Unit) {
     OnbPage(
         illustration = { OnbIllustration(OnbIcons.Shield) },
         title = "Честно и безопасно",
-        description = "NetFix не видит ваши данные и ничего не продаёт.",
+        description = "NetFix не собирает ваши данные и ничего не продаёт.",
         middle = {
             OnbRowCard(
                 rows = listOf(
                     OnbRowData(OnbIcons.Code, "Открытый код", "Проверить может любой"),
-                    OnbRowData(OnbIcons.Lock, "Без сбора данных", "Ничего не отправляем"),
+                    OnbRowData(OnbIcons.Lock, "Без сбора данных", "Настройки остаются на устройстве"),
                     OnbRowData(OnbIcons.Help, "Помощь рядом", "Вкладка «Информация»")
                 )
             )
@@ -2574,8 +2695,8 @@ private fun SummaryStep(
                     ),
                     OnbRowData(
                         icon = OnbIcons.Play,
-                        title = scanTargetsLabel(),
-                        sub = if (strategyName != null) "$strategyName, выбран автоматически" else "Обход выключен",
+                        title = if (youtubeOn && WarpBackup.enabled) "YouTube" else scanTargetsLabel(),
+                        sub = if (youtubeOn && WarpBackup.enabled) "Через Cloudflare" else if (strategyName != null) "$strategyName, выбран автоматически" else "Обход выключен",
                         mark = if (youtubeOn) OnbMark.Ok else OnbMark.Off,
                         dimmed = !youtubeOn
                     ),
@@ -2587,7 +2708,7 @@ private fun SummaryStep(
                 )
             )
             if (!youtubeOn) {
-                OnbNote("Включить пропущенное можно на вкладке «${scanTargetsLabel()}».")
+                OnbNote("Включить YouTube можно в «Настройках», «Режим работы».")
             }
         }
     ) {

@@ -178,6 +178,16 @@ pub struct RawWebSocket {
 }
 
 impl RawWebSocket {
+    #[cfg(test)]
+    pub(crate) fn from_stream(stream: Box<dyn WsIo>) -> Self {
+        let (read_half, write_half) = tokio::io::split(stream);
+        Self {
+            reader: tokio::sync::Mutex::new(BufReader::with_capacity(4096, read_half)),
+            writer: tokio::sync::Mutex::new(write_half),
+            closed: AtomicBool::new(false),
+        }
+    }
+
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
     }

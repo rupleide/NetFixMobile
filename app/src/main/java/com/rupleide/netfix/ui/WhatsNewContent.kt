@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -27,7 +28,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Refresh
@@ -129,6 +133,17 @@ private fun WhatsNewIcon(id: String) {
                 WhatsNewIds.PLAY_PROTECT_107 -> Icons.Default.Security
                 WhatsNewIds.COMMUNITY_107 -> Icons.Default.Speed
                 WhatsNewIds.SHARE_107 -> Icons.AutoMirrored.Filled.Send
+                WhatsNewIds.ROUTE_108 -> Icons.Default.Cloud
+                WhatsNewIds.BREAK_108 -> Icons.Default.Bolt
+                WhatsNewIds.AI_108 -> Icons.Default.SmartToy
+                WhatsNewIds.SCAN_108 -> Icons.Default.Speed
+                WhatsNewIds.WATCH_108 -> Icons.Default.PlayCircle
+                WhatsNewIds.CODE_108 -> Icons.Default.QrCode2
+                WhatsNewIds.NEW_YEAR_108 -> Icons.Default.AcUnit
+                WhatsNewIds.DNS_108 -> Icons.Default.Dns
+                WhatsNewIds.HELP_108 -> Icons.Default.QuestionMark
+                WhatsNewIds.FIXES_108 -> Icons.Default.Build
+                WhatsNewIds.SITES_108 -> Icons.Default.Language
                 WhatsNewIds.TV_YOUTUBE_107 -> Icons.Default.Tv
                 else -> Icons.Default.Home
             }
@@ -143,7 +158,7 @@ fun WhatsNewContent(
     onOpen: (WhatsNewItem) -> Unit,
     isTargetAvailable: (WhatsNewTarget) -> Boolean = { true }
 ) {
-    val current = currentVersionName()
+    val current = com.rupleide.netfix.ui.components.notesVersionName()
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         WhatsNew.releases.forEachIndexed { index, release ->
             ReleaseBlock(
@@ -242,6 +257,7 @@ private fun WhatsNewRow(item: WhatsNewItem, highlighted: Boolean, canOpen: Boole
     val shape = RoundedCornerShape(14.dp)
     val bringIntoView = remember { BringIntoViewRequester() }
     val glow = remember { Animatable(0f) }
+    val readable = com.rupleide.netfix.ui.components.LocalIsTv.current && !canOpen
     LaunchedEffect(highlighted) {
         if (highlighted) {
             delay(HIGHLIGHT_START_DELAY_MS)
@@ -259,6 +275,7 @@ private fun WhatsNewRow(item: WhatsNewItem, highlighted: Boolean, canOpen: Boole
         modifier = Modifier
             .fillMaxWidth()
             .bringIntoViewRequester(bringIntoView)
+            .then(if (readable) Modifier.nfTvFocus(corner = 14.dp, inside = true).focusable() else Modifier)
             .clip(shape)
             .background(Color.White.copy(alpha = 0.08f * glow.value))
             .border(1.5.dp, Color.White.copy(alpha = 0.85f * glow.value), shape)

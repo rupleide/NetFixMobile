@@ -10,6 +10,8 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 internal class RootDpiSession private constructor(private val process: Process, private val script: File) {
+    private var ready = false
+
     val isAlive: Boolean get() = process.isAlive
 
     fun disconnect() {
@@ -24,7 +26,8 @@ internal class RootDpiSession private constructor(private val process: Process, 
             check(process.waitFor(10, TimeUnit.SECONDS)) { "Root firewall cleanup did not finish" }
         }
         script.delete()
-        check(process.exitValue() == 0) { "Root firewall cleanup failed" }
+        val exit = process.exitValue()
+        check(if (ready) exit == 0 else exit != RootDpiRules.CLEANUP_FAILED_EXIT) { "Root firewall cleanup failed" }
     }
 
     companion object {
@@ -58,7 +61,10 @@ internal class RootDpiSession private constructor(private val process: Process, 
                         }
                     }
                 }
-                return checkNotNull(pending).also { pending = null }
+                return checkNotNull(pending).also {
+                    it.ready = true
+                    pending = null
+                }
             } catch (e: Throwable) {
                 try {
                     withContext(NonCancellable) { pending?.close() }

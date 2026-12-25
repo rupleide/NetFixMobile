@@ -161,7 +161,11 @@ class ByeDpiProxyService : LifecycleService() {
             val fastFailArgs = VideoFastFail.extraArgs(this@ByeDpiProxyService, strategyArgs)
             val extraArgs = CloudflareUnfreeze.extraArgs(this@ByeDpiProxyService) + fastFailArgs +
                 VideoCascade.extraArgs(this@ByeDpiProxyService, strategyArgs, fastFailArgs)
-            val code = proxy.startProxyTakingOver(preferences, extraArgs = extraArgs, leadingArgs = VideoCascade.leadingArgs(this@ByeDpiProxyService))
+            val sitePlan = SiteList.plan(getPreferences(), strategyArgs.toList())
+            if (sitePlan.unsupported) Log.w(TAG, "Список сайтов не применён: способ записан непривычно")
+            val launchPreferences = if (sitePlan.strategy == strategyArgs.toList()) preferences else ByeDpiProxyCmdPreferences(sitePlan.strategy.toTypedArray())
+            val leading = sitePlan.leadingArgs(emptyList(), LeadingGroups.args(this@ByeDpiProxyService, strategyArgs.toList()))
+            val code = proxy.startProxyTakingOver(launchPreferences, extraArgs = extraArgs, leadingArgs = leading)
 
             delay(500)
 

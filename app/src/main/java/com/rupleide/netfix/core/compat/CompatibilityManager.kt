@@ -54,7 +54,40 @@ enum class CompatFeature(val storageKey: String, val sinceVersion: String, val o
     HonestAiCheck("compat_honest_ai_check", "1.0.7"),
     CommunityStrategies("compat_community_strategies", "1.0.7"),
     YtdlnisInBypass("compat_ytdlnis_bypass", "1.0.7"),
-    NoDpiTubeOutsideVpn("compat_nodpitube_outside_vpn", "1.0.7");
+    NoDpiTubeOutsideVpn("compat_nodpitube_outside_vpn", "1.0.7"),
+    CleanRestart("compat_clean_restart", "1.0.8"),
+    RestartAfterNetworkLoss("compat_restart_after_network_loss", "1.0.8"),
+    StrictPageCheck("compat_strict_page_check", "1.0.8"),
+    VideoInCheck("compat_video_in_check", "1.0.8"),
+    LiveVideoHosts("compat_live_video_hosts", "1.0.8"),
+    FastScan("compat_fast_scan", "1.0.8"),
+    StrategyPerOperator("compat_strategy_per_operator", "1.0.8"),
+    QualityWatch("compat_quality_watch", "1.0.8"),
+    UdpThroughStrategy("compat_udp_through_strategy", "1.0.8"),
+    PlainStrategy("compat_plain_strategy", "1.0.8"),
+    QuicByMeasure("compat_quic_by_measure", "1.0.8"),
+    VideoGroupPick("compat_video_group_pick", "1.0.8"),
+    MoreUserStrategies("compat_more_user_strategies", "1.0.8"),
+    CoverAddresses("compat_cover_addresses", "1.0.8"),
+    MoreVideoApps("compat_more_video_apps", "1.0.8"),
+    SponsorBlockDirect("compat_sponsorblock_direct", "1.0.8"),
+    SteadyNetwork("compat_steady_network", "1.0.8"),
+    RestartOnMainNetwork("compat_restart_main_network", "1.0.8"),
+    ScanSize("compat_scan_size", "1.0.8"),
+    OwnMethodForVideo("compat_own_method_for_video", "1.0.8"),
+    CalmCore("compat_calm_core", "1.0.8"),
+    FreshStrategyList("compat_fresh_strategy_list", "1.0.8"),
+    TgEarlyRetry("compat_tg_early_retry", "1.0.8"),
+    TgFasterFallback("compat_tg_faster_fallback", "1.0.8"),
+    MoreAiSites("compat_more_ai_sites", "1.0.8"),
+    DnsBackupList("compat_dns_backup_list", "1.0.8"),
+    AllExceptApps("compat_all_except_apps", "1.0.8"),
+    SiteList("compat_site_list", "1.0.8"),
+    MoreBypassApps("compat_more_bypass_apps", "1.0.8"),
+    VideoGreeting("compat_video_greeting", "1.0.8"),
+    VideoQueueChoice("compat_video_queue_choice", "1.0.8"),
+    VideoSilentServers("compat_video_silent_servers", "1.0.8"),
+    WarpForYoutube("compat_warp_for_youtube", "1.0.8");
 
     companion object {
         fun inVersion(version: String): List<CompatFeature> = entries.filter { it.sinceVersion == version }
@@ -111,7 +144,7 @@ object CompatibilityManager {
         VersionOrder.compare(behaviorVersion(prefs), latestVersion) >= 0
 
     fun isCustomized(prefs: SharedPreferences): Boolean =
-        CompatFeature.entries.any { prefs.contains(it.storageKey) }
+        CompatFeature.entries.any { prefs.contains(it.storageKey) && !(it == CompatFeature.WarpForYoutube && prefs.getBoolean(it.storageKey, false)) }
 
     fun setBehaviorVersion(prefs: SharedPreferences, version: String) {
         val tunnelDnsChoiceExists = VersionOrder.compare(CompatFeature.SystemTunnelDns.sinceVersion, version) <= 0
@@ -263,6 +296,105 @@ object CompatibilityManager {
 
     fun videoFastFailEnabled(prefs: SharedPreferences): Boolean =
         featureEnabled(prefs, CompatFeature.VideoFastFail)
+
+    fun cleanRestartEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.CleanRestart)
+
+    fun restartAfterNetworkLossEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.RestartAfterNetworkLoss)
+
+    fun strictPageCheckEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.StrictPageCheck)
+
+    fun videoInCheckEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.VideoInCheck)
+
+    fun liveVideoHostsEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.LiveVideoHosts)
+
+    fun fastScanEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.FastScan)
+
+    fun strategyPerOperatorEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.StrategyPerOperator)
+
+    fun qualityWatchEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.QualityWatch)
+
+    fun udpThroughStrategyEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.UdpThroughStrategy)
+
+    fun plainStrategyEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.PlainStrategy)
+
+    fun quicByMeasureEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.QuicByMeasure)
+
+    fun videoGroupPickEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.VideoGroupPick)
+
+    fun moreUserStrategiesEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.MoreUserStrategies)
+
+    fun coverAddressesEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.CoverAddresses)
+
+    fun moreVideoAppsEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.MoreVideoApps)
+
+    fun sponsorBlockDirectEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.SponsorBlockDirect)
+
+    fun steadyNetworkEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.SteadyNetwork)
+
+    fun restartOnMainNetworkEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.RestartOnMainNetwork)
+
+    fun scanSizeEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.ScanSize)
+
+    fun ownMethodForVideoEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.OwnMethodForVideo)
+
+    fun videoSilentServersEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.VideoSilentServers)
+
+    fun warpForYoutubeEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.WarpForYoutube)
+
+    fun calmCoreEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.CalmCore)
+
+    fun freshStrategyListEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.FreshStrategyList)
+
+    fun tgEarlyRetryEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.TgEarlyRetry)
+
+    fun tgFasterFallbackEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.TgFasterFallback)
+
+    fun moreAiSitesEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.MoreAiSites)
+
+    fun dnsBackupListEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.DnsBackupList)
+
+    fun allExceptAppsEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.AllExceptApps)
+
+    fun siteListEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.SiteList)
+
+    fun moreBypassAppsEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.MoreBypassApps)
+
+    fun videoGreetingEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.VideoGreeting)
+
+    fun videoQueueChoiceEnabled(prefs: SharedPreferences): Boolean =
+        featureEnabled(prefs, CompatFeature.VideoQueueChoice)
 
     const val GEMINI_PACKAGE = "com.google.android.apps.bard"
     const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"

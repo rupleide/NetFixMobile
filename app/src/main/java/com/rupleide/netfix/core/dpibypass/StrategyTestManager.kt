@@ -12,11 +12,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import java.io.File
+
+class ScanBatch(val strategies: List<String>, val keepEarlier: Boolean)
 
 object StrategyTestManager {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -55,6 +60,9 @@ object StrategyTestManager {
 
     var hasConnectionError by mutableStateOf(false)
 
+    var scanErrorText by mutableStateOf<String?>(null)
+        private set
+
     var currentTestIndex by mutableStateOf(0)
         private set
 
@@ -67,6 +75,12 @@ object StrategyTestManager {
         private set
 
     var scanVideoLoaded by mutableStateOf(0)
+        private set
+
+    var scanVideoOnlyBackup by mutableStateOf(false)
+        private set
+
+    var scanFoundNothing by mutableStateOf(false)
         private set
 
     val scanVideoNowhere: Boolean get() = scanVideoChecked > 0 && scanVideoLoaded == 0
@@ -194,21 +208,55 @@ object StrategyTestManager {
         val youtubeTotal: Int,
         val discordOk: Int,
         val discordTotal: Int,
-        val averageMs: Long
+        val averageMs: Long,
+        val video: VideoReport? = null,
+        val checkedAt: Long? = null,
+        val network: String? = null
     ) {
         val totalOk: Int get() = youtubeOk + discordOk
         val total: Int get() = youtubeTotal + discordTotal
-        val isWorking: Boolean get() = total > 0 && totalOk * 4 >= total * 3
+        val isWorking: Boolean get() = total > 0 && totalOk * 4 >= total * 3 && video?.blocked != true
+        val summary: String get() = listOfNotNull(video?.shortText, hostBreakdown).joinToString(" · ")
         val hostBreakdown: String
             get() = if (discordTotal > 0) {
-                "YouTube $youtubeOk/$youtubeTotal · Discord $discordOk/$discordTotal"
+                "YouTube\u00A0$youtubeOk/$youtubeTotal · Discord\u00A0$discordOk/$discordTotal"
             } else {
-                "YouTube $youtubeOk/$youtubeTotal"
+                "YouTube\u00A0$youtubeOk/$youtubeTotal"
             }
     }
 
     val verifyResults = mutableStateMapOf<NetworkKind, List<RankedConfig>>()
     val verifiedAt = mutableStateMapOf<NetworkKind, Long>()
+    val verifiedNetwork = mutableStateMapOf<NetworkKind, String>()
+
+    fun checkedOnOtherNetwork(context: Context, kind: NetworkKind, item: RankedConfig? = null): Boolean {
+        val saved = item?.network ?: verifiedNetwork[kind] ?: return false
+        val now = context.networkIdentity(kind) ?: return false
+        return saved != now
+    }
+
+    private fun videoRank(item: RankedConfig): Int {
+        val rank = item.video?.rank ?: return UNKNOWN_VIDEO_RANK
+        return if (item.youtubeOk > 0) rank else minOf(rank, UNKNOWN_VIDEO_RANK - 1)
+    }
+
+    fun sortVerified(results: List<RankedConfig>, videoOk: Set<String>): List<RankedConfig> = results.sortedWith(
+        compareByDescending<RankedConfig> { videoRank(it) }
+            .thenByDescending { it.youtubeOk > 0 && StrategyTester.normalizeStrategy(it.strategy) in videoOk }
+            .thenByDescending { it.totalOk }
+            .thenBy { if (it.averageMs < 0) Long.MAX_VALUE else it.averageMs }
+    )
+
+    fun worseOf(first: RankedConfig, again: RankedConfig): RankedConfig = first.copy(
+        youtubeOk = minOf(first.youtubeOk, again.youtubeOk),
+        discordOk = minOf(first.discordOk, again.discordOk),
+        averageMs = maxOf(first.averageMs, again.averageMs),
+        video = first.video?.let { a -> again.video?.let(a::worseOf) ?: a }
+    )
+
+    fun ensureLoaded(context: Context) {
+        if (verifyResults.isEmpty() && testResults.isEmpty()) init(context)
+    }
 
     var isVerifying by mutableStateOf(false)
         private set
@@ -219,11 +267,33 @@ object StrategyTestManager {
     var verifyMessage by mutableStateOf("")
         private set
 
+    var steadySecond by mutableStateOf<Int?>(null)
+        private set
+
     var verifyIsError by mutableStateOf(false)
         private set
 
     var verifyNeeds by mutableStateOf<NetworkKind?>(null)
         private set
+
+    var verifyWifiInTheWay by mutableStateOf(false)
+        private set
+
+    fun neededNetworkText(kind: NetworkKind): String = when {
+        kind == NetworkKind.Wifi -> "Включите Wi-Fi"
+        verifyWifiInTheWay -> "Выключите Wi-Fi"
+        else -> "Включите мобильные данные"
+    }
+
+    private fun wifiHoldsMobileBack(context: Context, kind: NetworkKind): Boolean {
+        if (kind != NetworkKind.Mobile || !CompatibilityManager.steadyNetworkEnabled(context.getPreferences())) return false
+        if (context.currentNetworkKind() != NetworkKind.Wifi) return false
+        return try {
+            (context.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager).isDataEnabled
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     var verifyDone by mutableStateOf(0)
         private set
@@ -254,12 +324,27 @@ object StrategyTestManager {
     var lastScanNetwork by mutableStateOf<NetworkKind?>(null)
         private set
 
+    var verifyFailedKinds by mutableStateOf(emptySet<NetworkKind>())
+        private set
+
     private var verifyJob: Job? = null
+
+    @Volatile
+    var verifySoFar: List<RankedConfig> = emptyList()
+        private set
 
     private const val LAST_SCAN_NETWORK_KEY = "last_scan_network_kind"
     private const val VERIFY_CANDIDATES = 10
+    private const val RECHECK_COUNT = 3
+    private const val STEADY_ATTEMPTS = 3
+    private const val UNKNOWN_VIDEO_RANK = 2
+    private const val VERIFIED_NETWORK_KEY = "verified_network"
+    private fun coreError(context: Context): String =
+        "Обход не запускается. Нажмите ${com.rupleide.netfix.core.help.HelpPlanner.fullExitPath(com.rupleide.netfix.core.help.HelpProbes.isTv(context))}, потом откройте NetFix снова."
+
     private const val NETWORK_QUICK_TIMEOUT_MS = 6_000L
     private const val NETWORK_USER_WAIT_MS = 90_000L
+    private const val LOST_NOTICE_MS = 300L
     private const val VERIFY_FILE = "verify_results.json"
     const val OTHER_VPN_MESSAGE = "Включён другой VPN. Выключите его, иначе проверка покажет неверный результат."
     private const val VERIFIED_AT_KEY = "verified_at"
@@ -323,6 +408,9 @@ object StrategyTestManager {
                             .put("yt", item.youtubeOk).put("ytTotal", item.youtubeTotal)
                             .put("dc", item.discordOk).put("dcTotal", item.discordTotal)
                             .put("ms", item.averageMs)
+                            .put("video", item.video?.toJson())
+                            .put("at", item.checkedAt)
+                            .put("net", item.network)
                     )
                 }
                 root.put(kind.preferenceSuffix, array)
@@ -330,6 +418,9 @@ object StrategyTestManager {
             val times = org.json.JSONObject()
             verifiedAt.forEach { (kind, at) -> times.put(kind.preferenceSuffix, at) }
             root.put(VERIFIED_AT_KEY, times)
+            val networks = org.json.JSONObject()
+            verifiedNetwork.forEach { (kind, id) -> networks.put(kind.preferenceSuffix, id) }
+            root.put(VERIFIED_NETWORK_KEY, networks)
             File(context.filesDir, VERIFY_FILE).writeText(root.toString())
         } catch (_: Exception) {
         }
@@ -340,6 +431,12 @@ object StrategyTestManager {
         if (!file.exists()) return
         try {
             val root = org.json.JSONObject(file.readText())
+            val withVideo = CompatibilityManager.videoInCheckEnabled(context.getPreferences())
+            root.optJSONObject(VERIFIED_NETWORK_KEY)?.let { networks ->
+                NetworkKind.values().forEach { kind ->
+                    networks.optString(kind.preferenceSuffix).takeIf { it.isNotBlank() }?.let { verifiedNetwork[kind] = it }
+                }
+            }
             NetworkKind.values().forEach { kind ->
                 val array = root.optJSONArray(kind.preferenceSuffix) ?: return@forEach
                 val list = (0 until array.length()).map { index ->
@@ -350,7 +447,10 @@ object StrategyTestManager {
                         youtubeTotal = obj.getInt("ytTotal"),
                         discordOk = obj.getInt("dc"),
                         discordTotal = obj.getInt("dcTotal"),
-                        averageMs = obj.optLong("ms", -1L)
+                        averageMs = obj.optLong("ms", -1L),
+                        video = if (withVideo) VideoReport.fromJson(obj.optJSONObject("video")) else null,
+                        checkedAt = if (obj.has("at")) obj.optLong("at") else null,
+                        network = if (obj.has("net")) obj.optString("net") else null
                     )
                 }
                 verifyResults[kind] = list
@@ -364,13 +464,28 @@ object StrategyTestManager {
         }
     }
 
+    private fun scanSize(prefs: android.content.SharedPreferences): ScanSize? =
+        ScanSize.current(prefs, StrategyTester.scanStrategies(prefs).size)
+
+    internal fun workedBefore(context: Context): List<String> {
+        val prefs = context.getPreferences()
+        val kind = context.currentNetworkKind()
+        val chosen = listOfNotNull(kind?.let { prefs.strategyForNetwork(it) })
+        val verified = kind?.let { verifyResults[it] }.orEmpty().filter { it.totalOk > 0 }.map { it.strategy }
+        val scanned = testResults
+            .filter { StrategyTester.isSuccessfulStatus(it.third) }
+            .sortedByDescending { StrategyTester.successScore(it.third) ?: 0.0 }
+            .map { it.second }
+        return chosen + verified + scanned
+    }
+
     private fun verifyCandidates(context: Context): List<String> {
         val prefs = context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
         val ordered = LinkedHashSet<String>()
         testResults
             .filter { StrategyTester.isSuccessfulStatus(it.third) && !deletedStrategies.containsKey(it.second) }
             .sortedByDescending { StrategyTester.successScore(it.third) ?: 0.0 }
-            .take(VERIFY_CANDIDATES)
+            .take(if (StrategyTester.checksAll(prefs)) Int.MAX_VALUE else scanSize(prefs)?.candidates ?: VERIFY_CANDIDATES)
             .forEach { ordered.add(it.second) }
         pinnedStrategies.keys
             .filter { !deletedStrategies.containsKey(it) }
@@ -381,7 +496,8 @@ object StrategyTestManager {
 
     private class HeldNetwork(
         val network: android.net.Network,
-        val callback: android.net.ConnectivityManager.NetworkCallback
+        val callback: android.net.ConnectivityManager.NetworkCallback,
+        val available: MutableStateFlow<android.net.Network?>
     )
 
     private suspend fun requestNetworkOnce(
@@ -418,9 +534,15 @@ object StrategyTestManager {
         val held = try {
             withTimeoutOrNull(timeoutMs) {
                 suspendCancellableCoroutine<HeldNetwork?> { continuation ->
+                    val available = MutableStateFlow<android.net.Network?>(null)
                     val callback = object : android.net.ConnectivityManager.NetworkCallback() {
                         override fun onAvailable(network: android.net.Network) {
-                            if (continuation.isActive) continuation.resume(HeldNetwork(network, this))
+                            available.value = network
+                            if (continuation.isActive) continuation.resume(HeldNetwork(network, this, available))
+                        }
+
+                        override fun onLost(network: android.net.Network) {
+                            available.compareAndSet(network, null)
                         }
                     }
                     registeredCallback = callback
@@ -441,14 +563,29 @@ object StrategyTestManager {
     }
 
     private suspend fun acquireNetwork(
+        context: Context,
         connectivityManager: android.net.ConnectivityManager,
         kind: NetworkKind,
         includeEthernet: Boolean
     ): HeldNetwork? {
         requestNetworkOnce(connectivityManager, kind, NETWORK_QUICK_TIMEOUT_MS, includeEthernet)?.let { return it }
+        verifyWifiInTheWay = wifiHoldsMobileBack(context, kind)
         verifyNeeds = kind
         try {
             return requestNetworkOnce(connectivityManager, kind, NETWORK_USER_WAIT_MS, includeEthernet)
+        } finally {
+            verifyNeeds = null
+        }
+    }
+
+    private suspend fun waitForReturn(context: Context, held: HeldNetwork, kind: NetworkKind): android.net.Network? {
+        Log.w("StrategyTestManager", "${kind.displayName}: сеть пропала во время проверки, ждём её")
+        verifyMessage = "${kind.displayName}: связь прервалась, ждём её"
+        withTimeoutOrNull(NETWORK_QUICK_TIMEOUT_MS) { held.available.filterNotNull().first() }?.let { return it }
+        verifyWifiInTheWay = wifiHoldsMobileBack(context, kind)
+        verifyNeeds = kind
+        try {
+            return withTimeoutOrNull(NETWORK_USER_WAIT_MS) { held.available.filterNotNull().first() }
         } finally {
             verifyNeeds = null
         }
@@ -483,6 +620,7 @@ object StrategyTestManager {
         val mobileByKey = mobile.associateBy { StrategyTester.normalizeStrategy(it.strategy) }
         val universal = wifi
             .mapNotNull { w -> mobileByKey[StrategyTester.normalizeStrategy(w.strategy)]?.let { w to it } }
+            .filter { (w, m) -> w.video?.blocked != true && m.video?.blocked != true }
             .filter { (w, m) -> minOf(w.totalOk, m.totalOk) > 0 && w.totalOk >= wifiBest - 1 && m.totalOk >= mobileBest - 1 }
             .maxWithOrNull(
                 compareBy<Pair<RankedConfig, RankedConfig>> { (w, m) -> minOf(w.totalOk, m.totalOk) }
@@ -570,7 +708,7 @@ object StrategyTestManager {
         }
     }
 
-    fun startVerification(context: Context, scope: VerifyScope, only: String? = null): Job? {
+    fun startVerification(context: Context, scope: VerifyScope, only: String? = null, among: List<String>? = null): Job? {
         if (isVerifying || isTesting) return null
         val appContext = context.applicationContext
         if (com.rupleide.netfix.core.help.HelpProbes.otherVpnActive(appContext)) {
@@ -578,10 +716,10 @@ object StrategyTestManager {
             verifyMessage = OTHER_VPN_MESSAGE
             return null
         }
-        val candidates = only?.let { listOf(it) } ?: verifyCandidates(appContext)
+        val candidates = only?.let { listOf(it) } ?: among ?: verifyCandidates(appContext)
         if (candidates.isEmpty()) {
             verifyIsError = true
-            verifyMessage = "Сначала просканируйте сеть"
+            verifyMessage = "Сначала подберите способ"
             return null
         }
         val kinds = when (scope) {
@@ -595,64 +733,121 @@ object StrategyTestManager {
         verifyStopping = false
         verifyCancelled = false
         isVerifying = true
+        Log.i("StrategyTestManager", "Начата проверка способов")
         verifyIsError = false
         verifyDone = 0
-        verifyTotal = candidates.size * kinds.size
+        verifyFailedKinds = emptySet()
+        verifySoFar = emptyList()
+        val withVideo = CompatibilityManager.videoInCheckEnabled(appContext.getPreferences())
+        val recheckCount = if (withVideo && only == null) minOf(scanSize(appContext.getPreferences())?.rechecks ?: RECHECK_COUNT, candidates.size) else 0
+        val stepsPerKind = candidates.size + recheckCount + if (withVideo) 1 else 0
+        verifyTotal = stepsPerKind * kinds.size
         verifyMessage = "Подготовка…"
 
         val job = this.scope.launch {
             val tester = StrategyTester(appContext)
             verifyTester = tester
-            val wasRunning = tester.stopRunningVpnForTests()
+            val stoppedEarly = WarpBackup.enabled && tester.stopRunningVpnForTests()
+            tester.prepareLiveHosts()
+            val wasRunning = stoppedEarly || tester.stopRunningVpnForTests()
             val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
             val failures = ArrayList<String>()
             try {
                 for (kind in kinds) {
                     verifyMessage = "${kind.displayName}: подключаемся…"
                     val held = acquireNetwork(
+                        appContext,
                         connectivityManager,
                         kind,
                         CompatibilityManager.ethernetScanEnabled(appContext.getPreferences())
                     )
                     if (held == null) {
                         failures += when (kind) {
-                            NetworkKind.Mobile -> "Мобильная сеть недоступна"
+                            NetworkKind.Mobile -> if (wifiHoldsMobileBack(appContext, kind)) "Телефон не даёт мобильную сеть. Выключите Wi-Fi и повторите." else "Мобильная сеть недоступна"
                             NetworkKind.Wifi -> "Wi-Fi недоступен"
                         }
-                        verifyDone += candidates.size
+                        verifyFailedKinds += kind
+                        verifyDone += stepsPerKind
                         continue
                     }
                     val ranked = ArrayList<RankedConfig>()
+                    val doneBefore = verifyDone
+                    tester.checkedKind = kind
+                    val steady = if (!CompatibilityManager.steadyNetworkEnabled(appContext.getPreferences())) null else SteadyNetwork(held.available, held.network) {
+                        connectivityManager.bindProcessToNetwork(null)
+                        waitForReturn(appContext, held, kind)?.also {
+                            connectivityManager.bindProcessToNetwork(it)
+                            tester.forgetCoreFailures()
+                        }
+                    }
+                    suspend fun step(work: suspend (MutableList<RankedConfig>) -> Unit): Boolean {
+                        val doneAtStart = verifyDone
+                        val finished = if (steady == null) ArrayList(ranked).also { work(it) } else steady.measure {
+                            verifyDone = doneAtStart
+                            ArrayList(ranked).also {
+                                work(it)
+                                if (tester.coreUnavailable) kotlinx.coroutines.delay(LOST_NOTICE_MS)
+                            }
+                        }
+                        if (finished == null) return false
+                        ranked.clear()
+                        ranked.addAll(finished)
+                        verifySoFar = finished.toList()
+                        return !tester.coreUnavailable
+                    }
                     try {
                         connectivityManager.bindProcessToNetwork(held.network)
-                        candidates.forEachIndexed { index, strategy ->
+                        VideoCascade.checkedKind = kind
+                        for ((index, strategy) in candidates.withIndex()) {
                             verifyMessage = "${kind.displayName}: проверено $index из ${candidates.size}"
-                            val probe = tester.probeStrategy(strategy)
-                            ranked += RankedConfig(strategy, probe.youtubeOk, probe.youtubeTotal, probe.discordOk, probe.discordTotal, probe.averageMs)
+                            val measuredWell = step { it += measured(tester, strategy) }
                             verifyDone += 1
+                            if (!measuredWell) break
                         }
+                        val canGoOn = { !tester.coreUnavailable && steady?.gone != true }
+                        if (withVideo && canGoOn()) step { confirmBest(tester, kind, it, recheckCount, scanSize(appContext.getPreferences())?.steadySeconds ?: VideoProbe.STEADY_SECONDS) }
+                        if (withVideo && only == null && canGoOn()) step { chooseVideoRoute(appContext, tester, kind, it) { steady?.lost == true } }
+                        verifyDone = doneBefore + stepsPerKind
                     } finally {
+                        VideoCascade.checkedKind = null
                         connectivityManager.bindProcessToNetwork(null)
                         try {
                             connectivityManager.unregisterNetworkCallback(held.callback)
                         } catch (_: Exception) {
                         }
                     }
+                    if (steady?.gone == true) {
+                        failures += when (kind) {
+                            NetworkKind.Mobile -> if (wifiHoldsMobileBack(appContext, kind)) "Телефон отключил мобильную сеть. Выключите Wi-Fi и повторите." else "Мобильная сеть отключилась во время проверки"
+                            NetworkKind.Wifi -> "Wi-Fi отключился во время проверки"
+                        }
+                        verifyFailedKinds += kind
+                        tester.forgetCoreFailures()
+                        continue
+                    }
+                    if (tester.coreUnavailable) {
+                        failures += coreError(appContext)
+                        verifyFailedKinds += kinds.drop(kinds.indexOf(kind))
+                        break
+                    }
+                    val finishedAt = System.currentTimeMillis()
+                    val checkedNetwork = appContext.networkIdentity(kind)
+                    val fresh = ranked.map { it.copy(checkedAt = finishedAt, network = checkedNetwork) }
                     val merged = if (only != null) {
                         verifyResults[kind].orEmpty().filter { old ->
                             ranked.none { StrategyTester.normalizeStrategy(it.strategy) == StrategyTester.normalizeStrategy(old.strategy) }
-                        } + ranked
+                        } + fresh
                     } else {
-                        ranked
+                        fresh
                     }
                     val videoOk = videoFirstSet(appContext, kind)
-                    val sorted = merged.sortedWith(
-                        compareByDescending<RankedConfig> { it.youtubeOk > 0 && StrategyTester.normalizeStrategy(it.strategy) in videoOk }
-                            .thenByDescending { it.totalOk }
-                            .thenBy { if (it.averageMs < 0) Long.MAX_VALUE else it.averageMs }
-                    )
+                    val sorted = sortVerified(merged, videoOk)
                     verifyResults[kind] = sorted
-                    if (only == null && ranked.size == candidates.size) verifiedAt[kind] = System.currentTimeMillis()
+                    if (only == null && ranked.size == candidates.size) {
+                        verifiedAt[kind] = System.currentTimeMillis()
+                        val identity = appContext.networkIdentity(kind)
+                        if (identity != null) verifiedNetwork[kind] = identity else verifiedNetwork.remove(kind)
+                    }
                     val best = sorted.firstOrNull()
                     if (only == null && best != null && best.totalOk > 0) {
                         val prefs = appContext.getSharedPreferences(appContext.packageName + "_preferences", Context.MODE_PRIVATE)
@@ -674,6 +869,7 @@ object StrategyTestManager {
                 throw e
             } finally {
                 isVerifying = false
+                steadySecond = null
                 verifyStopping = false
                 verifyTester = null
                 verifyNeeds = null
@@ -684,6 +880,107 @@ object StrategyTestManager {
         }
         verifyJob = job
         return job
+    }
+
+    private suspend fun measured(tester: StrategyTester, strategy: String): RankedConfig {
+        val probe = tester.probeStrategy(strategy)
+        val result = RankedConfig(strategy, probe.youtubeOk, probe.youtubeTotal, probe.discordOk, probe.discordTotal, probe.averageMs, probe.video)
+        Log.i("StrategyTestManager", "Проверка способа: сайты ${result.totalOk} из ${result.total}, ${result.averageMs} мс, ${probe.video?.detailText ?: "видео не проверялось"}: $strategy")
+        return result
+    }
+
+    private suspend fun chooseVideoRoute(context: Context, tester: StrategyTester, kind: NetworkKind, ranked: MutableList<RankedConfig>, networkLost: () -> Boolean) {
+        val prefs = context.getPreferences()
+        val networkId = VideoTargets.networkId(context, kind)
+        var leader = sortVerified(ranked, emptySet()).firstOrNull()?.takeIf { it.totalOk > 0 } ?: return
+        var report = leader.video ?: return
+        if (VideoGroupPick.enabled(prefs) && VideoCascade.active(context) && VideoGroupPick.needed(report)) {
+            verifyMessage = "${kind.displayName}: ищем приём быстрее для видео"
+            val picked = VideoGroupPick.choose(report, candidates = VideoGroupPick.candidates(prefs)) { group -> tester.measureVideoGroup(leader.strategy, group) }
+            if (networkLost()) return
+            if (picked != null) {
+                VideoGroupPick.save(prefs, networkId, picked.first)
+                Log.i("StrategyTestManager", "Для видео выбран приём ${picked.first}: было ${report.detailText}, стало ${picked.second.detailText}")
+                report = picked.second
+                val index = ranked.indexOfFirst { it.strategy == leader.strategy }
+                if (index >= 0) ranked[index] = leader.copy(video = report)
+            }
+        }
+        val hosts = if (VideoGreeting.enabled(prefs) || VideoQueueChoice.enabled(prefs)) tester.videoGreetingHosts() else emptyList()
+        if (VideoGreeting.enabled(prefs) && VideoCascade.active(context) && report.state in setOf(VideoState.Loaded, VideoState.Unknown) && !report.blocked && !tester.coreUnavailable) {
+            if (hosts.isNotEmpty()) {
+                verifyMessage = "${kind.displayName}: проверяем, быстро ли начинается видео"
+                val current = VideoGroupPick.saved(prefs, networkId) ?: VideoCascade.TCP_GROUPS.first()
+                val quicker = VideoGreeting.choose(
+                    current, report,
+                    score = { group -> tester.measureGreeting(leader.strategy, group, hosts) },
+                    video = { group -> tester.measureVideoGroup(leader.strategy, group) }
+                )
+                if (networkLost()) return
+                if (quicker != null) {
+                    VideoGroupPick.save(prefs, networkId, quicker.first)
+                    Log.i("StrategyTestManager", "Видео начнётся быстрее с приёмом ${quicker.first}, раньше был $current")
+                    report = quicker.second
+                    val index = ranked.indexOfFirst { it.strategy == leader.strategy }
+                    if (index >= 0) ranked[index] = leader.copy(video = report)
+                }
+            }
+        }
+        if (VideoQueueChoice.enabled(prefs) && hosts.isNotEmpty() && !tester.coreUnavailable) {
+            verifyMessage = "${kind.displayName}: сравниваем, как видео идёт лучше"
+            val queueNow = VideoCascade.active(context)
+            val greeting = tester.measureGreetingAsNow(leader.strategy, hosts) ?: return
+            if (networkLost()) return
+            val others = sortVerified(ranked, emptySet()).filter { it.youtubeOk > 0 }.map { it.strategy }
+            val decision = VideoQueueChoice.choose(leader.strategy, others, queueNow, VideoRoute(report, greeting)) { strategy, queue ->
+                VideoCascade.trying(queue) { tester.measureRoute(strategy, hosts) }
+            }
+            if (networkLost()) return
+            if (decision != null) {
+                VideoCascade.setOff(context, kind, !decision.queue)
+                Log.i("StrategyTestManager", "Видео ${if (decision.queue) "с очередью приёмов" else "без очереди приёмов"} идёт лучше: ${decision.video.detailText}: ${decision.strategy}")
+                report = decision.video
+                val index = ranked.indexOfFirst { it.strategy == decision.strategy }
+                if (index >= 0) {
+                    leader = ranked[index].copy(video = report)
+                    ranked[index] = leader
+                }
+            }
+        }
+        if (QuicChoice.measuring(prefs) && !tester.coreUnavailable) {
+            verifyMessage = "${kind.displayName}: проверяем, проходит ли QUIC"
+            val works = report.state == VideoState.Loaded && !report.blocked
+            val decision = tester.measureQuic(leader.strategy, works) ?: return
+            if (networkLost()) return
+            QuicChoice.save(prefs, networkId, decision)
+            Log.i("StrategyTestManager", "${kind.displayName}: QUIC ${decision.text}")
+        }
+    }
+
+    private suspend fun confirmBest(tester: StrategyTester, kind: NetworkKind, ranked: MutableList<RankedConfig>, recheckCount: Int, steadySeconds: Int) {
+        fun replace(updated: RankedConfig) {
+            val index = ranked.indexOfFirst { it.strategy == updated.strategy }
+            if (index >= 0) ranked[index] = updated
+        }
+        val top = sortVerified(ranked, emptySet()).filter { it.totalOk > 0 }.take(recheckCount)
+        top.forEachIndexed { index, item ->
+            verifyMessage = "${kind.displayName}: перепроверяем лучшие, ${index + 1} из ${top.size}"
+            replace(worseOf(item, measured(tester, item.strategy)))
+            verifyDone += 1
+        }
+        val tried = mutableSetOf<String>()
+        repeat(STEADY_ATTEMPTS) {
+            val leader = sortVerified(ranked, emptySet()).firstOrNull() ?: return
+            val report = leader.video ?: return
+            if (report.blocked || report.state == VideoState.Unknown || !tried.add(leader.strategy)) return
+            val watched = tester.watchVideo(leader.strategy, report, steadySeconds) { second ->
+                steadySecond = second
+                verifyMessage = "${kind.displayName}: проверяем, не встаёт ли ролик, $second из $steadySeconds с"
+            }
+            steadySecond = null
+            Log.i("StrategyTestManager", "Долгая проверка видео: ${watched.detailText}: ${leader.strategy}")
+            replace(leader.copy(video = watched))
+        }
     }
 
     private var activeStrategyRecorder: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
@@ -722,6 +1019,7 @@ object StrategyTestManager {
         val prefs = context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
         verifyResults.clear()
         verifiedAt.clear()
+        verifiedNetwork.clear()
         loadLastScanNetwork(context)
         loadVerifyResults(context)
         val activeCmd = prefs.getString(ACTIVE_STRATEGY_KEY, null)
@@ -802,8 +1100,17 @@ object StrategyTestManager {
         }
     }
 
-    fun startTesting(context: Context): Job? {
-        if (isTesting) return null
+    internal fun rememberCheck(context: Context, kind: NetworkKind, item: BreakCandidate) {
+        val key = StrategyTester.normalizeStrategy(item.strategy)
+        val result = RankedConfig(item.strategy, item.youtubeOk, item.youtubeTotal, 0, 0, item.averageMs, item.video, System.currentTimeMillis(), context.networkIdentity(kind))
+        verifyResults[kind] = listOf(result) + verifyResults[kind].orEmpty().filter { StrategyTester.normalizeStrategy(it.strategy) != key }
+        verifiedAt.putIfAbsent(kind, System.currentTimeMillis())
+        selectionVersion += 1
+        saveVerifyResults(context)
+    }
+
+    fun startTesting(context: Context, batch: ScanBatch? = null): Job? {
+        if (isTesting || isVerifying) return null
 
         return scope.launch {
             try {
@@ -814,11 +1121,16 @@ object StrategyTestManager {
                 scanFinalDone = 0
                 isTesting = true
                 hasConnectionError = false
+                scanErrorText = null
+                scanFoundNothing = false
                 bestStrategyResult = null
                 scanVideoChecked = 0
                 scanVideoLoaded = 0
+                scanVideoOnlyBackup = false
                 scanVideoOk = emptySet()
                 scanVideoKind = null
+                val knownGood = workedBefore(context)
+                val earlier = if (batch?.keepEarlier == true) testResults.toList() else emptyList()
                 testResults.clear()
                 currentTestIndex = 0
                 currentProgress = "Готовимся к тестированию..."
@@ -827,6 +1139,7 @@ object StrategyTestManager {
                     Log.w("StrategyTestManager", "Подбор не запущен: включён другой VPN")
                     hasConnectionError = true
                     currentProgress = OTHER_VPN_MESSAGE
+                    scanErrorText = OTHER_VPN_MESSAGE
                     isTesting = false
                     return@launch
                 }
@@ -841,11 +1154,17 @@ object StrategyTestManager {
 
                 val tester = StrategyTester(context)
                 val wasRunning = com.rupleide.netfix.data.appStatus.first == com.rupleide.netfix.data.AppStatus.Running
-                val strategiesToScan = StrategyTester.scanStrategies(context.getPreferences())
+                val size = scanSize(context.getPreferences())
+                tester.scanSize = size
+                val everyStrategy = StrategyTester.scanStrategies(context.getPreferences()) +
+                    FreshStrategies.stillNeeded(context.getPreferences(), knownGood)
+                val customToScan = if (batch?.keepEarlier == true) emptyList() else activeCustomStrategies()
+                val strategiesToScan = if (batch != null) batch.strategies else if (size == null) everyStrategy else ScanSize.pick(everyStrategy, knownGood, if (size.all) everyStrategy.size else size.limit)
                 scanStrategyCount = strategiesToScan.size
                 val best = tester.runTests(
-                    strategiesToScan + activeCustomStrategies(),
+                    strategiesToScan + customToScan,
                     { finishEarlyRequested },
+                    alwaysCheck = customToScan.toSet(),
                     onFinalPhase = { count ->
                         scanFinalTotal = count
                         scanFinalDone = 0
@@ -867,9 +1186,20 @@ object StrategyTestManager {
                     }
                 }
 
+                if (tester.coreUnavailable) {
+                    Log.e("StrategyTestManager", "Подбор остановлен: ядро обхода не запускается")
+                    hasConnectionError = true
+                    scanErrorText = coreError(context)
+                    testResults.clear()
+                    loadSavedResults(context)
+                    if (wasRunning) ServiceManager.start(context, com.rupleide.netfix.data.Mode.VPN)
+                    return@launch
+                }
+
                 Log.i("StrategyTestManager", "Автоподбор завершен. Лучшая стратегия: \"$best\"")
                 scanVideoChecked = tester.finalistVideo.size
                 scanVideoLoaded = tester.finalistVideo.count { it.value }
+                scanVideoOnlyBackup = scanVideoLoaded > 0 && !tester.mainVideoServerAnswered
                 scanVideoOk = tester.finalistVideo.filterValues { it }.keys.map { StrategyTester.normalizeStrategy(it) }.toSet()
                 scanVideoKind = context.currentNetworkKind()
                 if (scanVideoChecked > 0) Log.i("StrategyTestManager", "Видео загрузилось у $scanVideoLoaded из $scanVideoChecked финалистов")
@@ -889,7 +1219,7 @@ object StrategyTestManager {
                 }
 
                 val activeApplied = appliedStrategy
-                val filtered = testResults.filter { isVisibleResult(it) }
+                val filtered = (testResults + earlier).distinctBy { it.second }.filter { isVisibleResult(it) }
                 val sorted = filtered.sortedWith(compareBy<Triple<Int, String, String>> {
                     if (pinnedStrategies.containsKey(it.second)) 0 else 1
                 }.thenBy {
@@ -901,6 +1231,7 @@ object StrategyTestManager {
                 testResults.addAll(sorted)
                 appendMissingCustomStrategies(testResults)
 
+                scanFoundNothing = !hasScanResults()
                 saveResults(context)
                 rememberLastScanNetwork(context, context.currentNetworkKind())
                 showNotification(context)
@@ -938,7 +1269,7 @@ object StrategyTestManager {
         val builder = androidx.core.app.NotificationCompat.Builder(context, channelId)
             .setSmallIcon(com.rupleide.netfix.R.drawable.ic_notification)
             .setContentTitle("NetFix Mobile")
-            .setContentText("Сканирование стратегий успешно завершено")
+            .setContentText(if (scanFoundNothing) "Подбор закончен, способ не нашёлся" else "Подбор закончен")
             .setPriority(androidx.core.app.NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
 
@@ -1086,8 +1417,7 @@ object StrategyTestManager {
     fun isCustomStrategy(strategy: String): Boolean = strategy in customStrategies
 
     fun isValidStrategyCommand(command: String): Boolean {
-        val args = shellSplit(command.trim())
-        return args.isNotEmpty() && args.first().startsWith("-")
+        return StrategyCommandCheck.problemIn(command, ownProxyAllowed = true) == null
     }
 
     private fun appendMissingCustomStrategies(results: MutableList<Triple<Int, String, String>>) {
@@ -1148,14 +1478,18 @@ object StrategyTestManager {
         val custom = customNames[clean] ?: customNames[strategy]
         if (custom != null) return custom
         
-        val index = StrategyTester.defaultStrategies.indexOfFirst {
+        val index = FreshStrategies.NUMBERED.indexOfFirst {
             StrategyTester.normalizeStrategy(it) == clean
         }
         if (index >= 0) return "Способ ${index + 1}"
-        val communityIndex = StrategyTester.COMMUNITY_STRATEGIES.indexOfFirst {
+        val communityIndex = (StrategyTester.COMMUNITY_STRATEGIES + StrategyTester.MORE_USER_STRATEGIES).indexOfFirst {
             StrategyTester.normalizeStrategy(it) == clean
         }
-        return if (communityIndex >= 0) "От пользователей ${communityIndex + 1}" else "Кастомный способ"
+        if (communityIndex >= 0) return "От пользователей ${communityIndex + 1}"
+        val videoIndex = StrategyTester.YOUTUBE_VIDEO_STRATEGIES.indexOfFirst {
+            StrategyTester.normalizeStrategy(it) == clean
+        }
+        return if (videoIndex >= 0) "Для видео ${videoIndex + 1}" else "Кастомный способ"
     }
 
     fun getActiveStrategyName(context: Context? = null): String {
@@ -1277,6 +1611,10 @@ object StrategyTestManager {
         "selected_apps",
         "apps_defaults_version",
         APP_LIST_TYPE_KEY,
+        EXCLUDED_APPS_KEY,
+        SiteList.KEY,
+        SiteList.MODE_KEY,
+        com.rupleide.netfix.core.dnscheck.DnsBackup.KEY_SAVED,
         com.rupleide.netfix.core.compat.CompatibilityManager.KEY_TUNNEL_DNS_MODE,
         com.rupleide.netfix.core.compat.CompatibilityManager.KEY_TUNNEL_DNS_CUSTOM,
         com.rupleide.netfix.core.compat.CompatibilityManager.KEY_TUNNEL_DNS_NAME,
@@ -1347,13 +1685,13 @@ object StrategyTestManager {
                 testResults[existing] = Triple(testResults[existing].first, strategy, status)
             } else {
                 testResults.add(Triple(testResults.size + 1, strategy, status))
-                if (strategy !in customStrategies && StrategyTester.defaultStrategies.none { StrategyTester.normalizeStrategy(it) == StrategyTester.normalizeStrategy(strategy) }) {
+                if (strategy !in customStrategies && FreshStrategies.EVERY.none { StrategyTester.normalizeStrategy(it) == StrategyTester.normalizeStrategy(strategy) }) {
                     customStrategies.add(strategy)
                 }
             }
             if (obj.optBoolean("pinned", false)) pinnedStrategies[strategy] = true
             obj.optString("notes", "").takeIf { it.isNotBlank() }?.let { strategyNotes[strategy] = it }
-            obj.optString("name", "").takeIf { it.isNotBlank() && !it.matches(Regex("Способ \\d+")) && it != "Кастомный способ" }
+            obj.optString("name", "").takeIf { it.isNotBlank() && !it.matches(Regex("(Способ|Для видео|От пользователей) \\d+")) && it != "Кастомный способ" }
                 ?.let { customNames[strategy] = it }
             if (obj.optBoolean("custom", false) && strategy !in customStrategies) customStrategies.add(strategy)
             count++

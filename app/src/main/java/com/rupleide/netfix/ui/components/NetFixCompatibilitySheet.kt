@@ -19,9 +19,11 @@ import kotlinx.coroutines.delay
 
 private const val SHOW_DELAY_MS = 1400L
 private const val BUSY_POLL_MS = 600L
-private const val CONFIRMATION_MS = 1800L
+private const val CONFIRMATION_MS = 3500L
 
 private enum class UpdateAnswer { KeptAsBefore, EnabledNew }
+
+private var postponedUntilNextLaunch = false
 
 @Composable
 fun CompatibilityUpdateSheet(
@@ -31,7 +33,7 @@ fun CompatibilityUpdateSheet(
     val context = LocalContext.current
     val prefs = remember(context) { context.getPreferences() }
     var visible by remember { mutableStateOf(false) }
-    var resolved by remember { mutableStateOf(false) }
+    var resolved by remember { mutableStateOf(postponedUntilNextLaunch) }
     var answer by remember { mutableStateOf<UpdateAnswer?>(null) }
     var previousBehavior by remember { mutableStateOf(CompatibilityManager.BASELINE_VERSION) }
 
@@ -48,7 +50,6 @@ fun CompatibilityUpdateSheet(
             delay(BUSY_POLL_MS)
         }
         previousBehavior = CompatibilityManager.behaviorVersion(prefs)
-        CompatibilityManager.markPromptShown(prefs, BuildConfig.VERSION_CODE)
         visible = true
     }
 
@@ -63,6 +64,7 @@ fun CompatibilityUpdateSheet(
     }
 
     val dismiss = {
+        if (answer == null) postponedUntilNextLaunch = true
         visible = false
         resolved = true
     }
@@ -74,27 +76,28 @@ fun CompatibilityUpdateSheet(
         icon = if (current == null) R.drawable.ic_info else R.drawable.ic_check,
         title = if (current == null) "NetFix обновлён до ${BuildConfig.VERSION_NAME}" else "Готово",
         subtitle = when (current) {
-            null -> "Была доработана сетевая часть и внесены многочисленные изменения.\nВсё работало на $previousBehavior?"
-            UpdateAnswer.EnabledNew -> "Новые сетевые функции включены."
-            UpdateAnswer.KeptAsBefore -> "Сеть работает как на $previousBehavior."
+            null -> "В этой версии новая система обхода. Рекомендуем включить её, даже если раньше всё работало."
+            UpdateAnswer.EnabledNew ->
+                if (BypassGuard.isActive()) "Новая система обхода выбрана. Выключите и включите NetFix, чтобы она заработала."
+                else "Новая система обхода включена."
+            UpdateAnswer.KeptAsBefore -> "Обход остался как на $previousBehavior."
         },
         options = if (current == null) {
             listOf(
-                NetFixSheetOption(label = "Да, всё работало", selected = true) {
-                    answer = UpdateAnswer.KeptAsBefore
-                },
-                NetFixSheetOption(label = "Были проблемы, включить новое") {
+                NetFixSheetOption(label = "Включить новую", selected = true) {
+                    CompatibilityManager.markPromptShown(prefs, BuildConfig.VERSION_CODE)
                     CompatibilityManager.enableEverythingNew(prefs)
                     answer = UpdateAnswer.EnabledNew
                 },
-                NetFixSheetOption(label = "Начать с чистого листа") {
-                    com.rupleide.netfix.core.AppReset.resetSettingsKeepingResults(context, "после обновления до ${BuildConfig.VERSION_NAME}")
+                NetFixSheetOption(label = "Оставить как на $previousBehavior") {
+                    CompatibilityManager.markPromptShown(prefs, BuildConfig.VERSION_CODE)
+                    answer = UpdateAnswer.KeptAsBefore
                 }
             )
         } else {
             emptyList()
         },
-        closeLabel = if (current == null) "Пропустить" else "Хорошо",
-        footnote = "«Начать с чистого листа» сбросит настройки и заново подберёт способ, если после обновления ничего не работает. Способы и результаты проверок сохранятся."
+        closeLabel = if (current == null) null else "Хорошо",
+        footnote = if (current == UpdateAnswer.EnabledNew) "Если станет хуже, верните прежнюю: «Настройки», «Работа сети»." else "Сменить можно в любой момент: «Настройки», «Работа сети»."
     )
 }

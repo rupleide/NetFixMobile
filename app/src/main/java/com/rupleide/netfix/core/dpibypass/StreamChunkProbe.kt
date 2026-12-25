@@ -1,9 +1,15 @@
 package com.rupleide.netfix.core.dpibypass
 
+import com.rupleide.netfix.core.debug.YoutubeTrace
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
+
+data class StreamLinks(val chunkUrl: String, val steadyUrl: String?, val steadyBytes: Long) {
+    val hosts: List<String>
+        get() = listOfNotNull(chunkUrl, StreamChunkProbe.fallbackNodeUrl(chunkUrl)).map { URL(it).host }.distinct()
+}
 
 data class StreamProbeResult(
     val loaded: Boolean,
@@ -22,12 +28,14 @@ data class StreamProbeResult(
 object StreamChunkProbe {
     const val PROBE_VIDEO_ID = "jNQXAC9IVRw"
     const val CHUNK_BYTES = 131_072
+    const val LONG_VIDEO_ID = "dQw4w9WgXcQ"
+    private const val STEADY_MIN_BYTES = 6L * 1024 * 1024
     private const val PLAYER_URL = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
     private const val PLAYER_API_URL = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false"
     private const val CLIENT_NAME = "IOS"
     private const val CLIENT_ID = "5"
     private const val CLIENT_VERSION = "20.10.4"
-    private const val USER_AGENT = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+    internal const val USER_AGENT = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
     private const val MIN_PING_MS = 20L
 
     fun playerRequestBody(videoId: String = PROBE_VIDEO_ID): String {
@@ -65,6 +73,37 @@ object StreamChunkProbe {
             }
         }
         return bestUrl
+    }
+
+    fun pickLinks(playerResponse: String): StreamLinks? {
+        val chunkUrl = pickChunkUrl(playerResponse) ?: return null
+        val formats = JSONObject(playerResponse).optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")
+        val steady = (0 until (formats?.length() ?: 0))
+            .mapNotNull { formats?.optJSONObject(it) }
+            .filter { it.optString("mimeType").startsWith("video/") && it.optString("url").isNotEmpty() }
+            .map { it.optString("url") to (it.optString("contentLength").toLongOrNull() ?: 0L) }
+            .filter { it.second >= STEADY_MIN_BYTES }
+            .minByOrNull { it.second }
+        return StreamLinks(chunkUrl, steady?.first, steady?.second ?: 0L)
+    }
+
+    fun streamLinks(
+        proxy: Proxy,
+        timeoutMs: Int,
+        register: (HttpURLConnection) -> Unit,
+        unregister: (HttpURLConnection) -> Unit,
+        playerApiFallback: Boolean,
+        secureResolveFallback: Boolean,
+        onFailure: (String) -> Unit
+    ): StreamLinks? {
+        fun request(resolved: Boolean) =
+            requestFromPlayer(proxy, timeoutMs, register, unregister, resolved, playerApiFallback, onFailure, LONG_VIDEO_ID, ::pickLinks)
+        return try {
+            request(resolved = false)
+        } catch (error: Exception) {
+            if (!secureResolveFallback || !ScanResolve.isHostUnreachable(error)) throw error
+            request(resolved = true)
+        }
     }
 
     fun score(reachableHosts: Int, stream: StreamProbeResult?): Double {
@@ -127,15 +166,19 @@ object StreamChunkProbe {
             null
         }
 
-    private fun requestChunkUrl(proxy: Proxy, timeoutMs: Int, register: (HttpURLConnection) -> Unit, unregister: (HttpURLConnection) -> Unit, resolved: Boolean, playerApiFallback: Boolean, onFailure: ((String) -> Unit)? = null): String? {
+    private fun requestChunkUrl(proxy: Proxy, timeoutMs: Int, register: (HttpURLConnection) -> Unit, unregister: (HttpURLConnection) -> Unit, resolved: Boolean, playerApiFallback: Boolean, onFailure: ((String) -> Unit)? = null): String? =
+        requestFromPlayer(proxy, timeoutMs, register, unregister, resolved, playerApiFallback, onFailure, PROBE_VIDEO_ID, ::pickChunkUrl)
+
+    private fun <T : Any> requestFromPlayer(proxy: Proxy, timeoutMs: Int, register: (HttpURLConnection) -> Unit, unregister: (HttpURLConnection) -> Unit, resolved: Boolean, playerApiFallback: Boolean, onFailure: ((String) -> Unit)?, videoId: String, pick: (String) -> T?): T? {
         val playerUrls = if (playerApiFallback) listOf(PLAYER_URL, PLAYER_API_URL) else listOf(PLAYER_URL)
         var firstError: Exception? = null
         playerUrls.forEach { playerUrl ->
             val host = playerUrl.substringAfter("://").substringBefore('/')
             val report = onFailure?.let { report -> { reason: String -> report(if (playerUrls.size > 1) "$host: $reason" else reason) } }
             try {
-                requestChunkUrlFrom(playerUrl, proxy, timeoutMs, register, unregister, resolved, report)?.let { return it }
+                requestChunkUrlFrom(playerUrl, proxy, timeoutMs, register, unregister, resolved, report, videoId, pick)?.let { return it }
             } catch (e: Exception) {
+                YoutubeTrace.log("плеер $host ${YoutubeTrace.way(proxy)}: ${YoutubeTrace.reason(e)}")
                 if (firstError == null) firstError = e
                 if (playerUrls.size > 1) report?.invoke(e.javaClass.simpleName)
             }
@@ -144,10 +187,21 @@ object StreamChunkProbe {
         return null
     }
 
-    fun download(chunkUrl: String, proxy: Proxy, timeoutMs: Int, bytes: Int): StreamProbeResult =
-        downloadChunk(chunkUrl, proxy, timeoutMs, {}, {}, resolved = false, chunkBytes = bytes)
+    fun download(
+        chunkUrl: String,
+        proxy: Proxy,
+        timeoutMs: Int,
+        bytes: Int,
+        offset: Long = 0L,
+        register: (HttpURLConnection) -> Unit = {},
+        unregister: (HttpURLConnection) -> Unit = {},
+        resolved: Boolean = false
+    ): StreamProbeResult =
+        downloadChunk(chunkUrl, proxy, timeoutMs, register, unregister, resolved, bytes, offset)
 
-    private fun requestChunkUrlFrom(playerUrl: String, proxy: Proxy, timeoutMs: Int, register: (HttpURLConnection) -> Unit, unregister: (HttpURLConnection) -> Unit, resolved: Boolean, onFailure: ((String) -> Unit)?): String? {
+    private fun <T : Any> requestChunkUrlFrom(playerUrl: String, proxy: Proxy, timeoutMs: Int, register: (HttpURLConnection) -> Unit, unregister: (HttpURLConnection) -> Unit, resolved: Boolean, onFailure: ((String) -> Unit)?, videoId: String, pick: (String) -> T?): T? {
+        val host = playerUrl.substringAfter("://").substringBefore('/')
+        val started = System.nanoTime()
         val connection = ScanResolve.open(playerUrl, proxy, resolved)
         register(connection)
         try {
@@ -160,14 +214,16 @@ object StreamChunkProbe {
             connection.setRequestProperty("X-YouTube-Client-Name", CLIENT_ID)
             connection.setRequestProperty("X-YouTube-Client-Version", CLIENT_VERSION)
             connection.setRequestProperty("Connection", "close")
-            connection.outputStream.use { it.write(playerRequestBody().toByteArray()) }
+            connection.outputStream.use { it.write(playerRequestBody(videoId).toByteArray()) }
             val code = connection.responseCode
             if (code !in 200..299) {
+                YoutubeTrace.log("плеер $host ${YoutubeTrace.way(proxy)}: HTTP $code")
                 onFailure?.invoke("HTTP $code")
                 return null
             }
             val response = connection.inputStream.bufferedReader().use { it.readText() }
-            val url = pickChunkUrl(response)
+            if (YoutubeTrace.enabled) YoutubeTrace.log("плеер $host ${YoutubeTrace.way(proxy)}: ${describePlayer(response)}, ${(System.nanoTime() - started) / 1_000_000} мс")
+            val url = pick(response)
             if (url == null && onFailure != null) {
                 val status = JSONObject(response).optJSONObject("playabilityStatus")?.optString("status").orEmpty()
                 onFailure(when {
@@ -183,7 +239,32 @@ object StreamChunkProbe {
         }
     }
 
-    private fun downloadChunk(chunkUrl: String, proxy: Proxy, timeoutMs: Int, register: (HttpURLConnection) -> Unit, unregister: (HttpURLConnection) -> Unit, resolved: Boolean, chunkBytes: Int = CHUNK_BYTES): StreamProbeResult {
+    internal fun describePlayer(response: String): String = try {
+        val root = JSONObject(response)
+        val status = root.optJSONObject("playabilityStatus")
+        val formats = root.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")
+        val withLinks = (0 until (formats?.length() ?: 0)).count { !formats?.optJSONObject(it)?.optString("url").isNullOrEmpty() }
+        val why = status?.optString("reason").orEmpty().take(100)
+        "статус ${status?.optString("status").orEmpty().ifEmpty { "не указан" }}${if (why.isEmpty()) "" else " ($why)"}, дорожек ${formats?.length() ?: 0}, со ссылкой $withLinks"
+    } catch (_: Exception) {
+        "ответ не разобран, ${response.length} символов"
+    }
+
+    private fun downloadChunk(chunkUrl: String, proxy: Proxy, timeoutMs: Int, register: (HttpURLConnection) -> Unit, unregister: (HttpURLConnection) -> Unit, resolved: Boolean, chunkBytes: Int = CHUNK_BYTES, offset: Long = 0L): StreamProbeResult {
+        val started = System.nanoTime()
+        val result = loadChunk(chunkUrl, proxy, timeoutMs, register, unregister, resolved, chunkBytes, offset)
+        if (YoutubeTrace.enabled) {
+            val host = chunkUrl.substringAfter("://").substringBefore('/')
+            val outcome = if (result.loaded) "загружено, ${result.speedKbps} КБ/с" else "⚠ не загружено: ${result.failure}"
+            YoutubeTrace.log(
+                "проба видео $host ${YoutubeTrace.way(proxy)}${if (resolved) ", адрес из DoH" else ""}: $outcome, " +
+                    "${result.bytes / 1024} из ${chunkBytes / 1024} КБ с ${offset / 1024} КБ, первый байт ${result.firstByteMs} мс, всего ${(System.nanoTime() - started) / 1_000_000} мс"
+            )
+        }
+        return result
+    }
+
+    private fun loadChunk(chunkUrl: String, proxy: Proxy, timeoutMs: Int, register: (HttpURLConnection) -> Unit, unregister: (HttpURLConnection) -> Unit, resolved: Boolean, chunkBytes: Int, offset: Long): StreamProbeResult {
         val connection = try {
             ScanResolve.open(chunkUrl, proxy, resolved)
         } catch (e: Exception) {
@@ -196,7 +277,7 @@ object StreamChunkProbe {
         try {
             connection.connectTimeout = timeoutMs
             connection.readTimeout = timeoutMs
-            connection.setRequestProperty("Range", "bytes=0-${chunkBytes - 1}")
+            connection.setRequestProperty("Range", "bytes=$offset-${offset + chunkBytes - 1}")
             connection.setRequestProperty("User-Agent", USER_AGENT)
             connection.setRequestProperty("Connection", "close")
             val started = System.nanoTime()
@@ -218,6 +299,7 @@ object StreamChunkProbe {
             val speedKbps = received.toLong() * 1000 / 1024 / totalMs
             return StreamProbeResult(true, firstByteMs, speedKbps, received, null)
         } catch (e: Exception) {
+            YoutubeTrace.log("ошибка при загрузке видео: ${YoutubeTrace.reason(e)}")
             val stage = responseCode?.let { "чтение тела HTTP $it" } ?: "до ответа HTTP"
             return StreamProbeResult(false, firstByteMs, 0L, received, "$stage: ${e.javaClass.simpleName}")
         } finally {

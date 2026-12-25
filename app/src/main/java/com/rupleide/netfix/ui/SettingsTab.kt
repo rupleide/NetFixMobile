@@ -1,5 +1,6 @@
 package com.rupleide.netfix.ui
 
+import com.rupleide.netfix.ui.components.nfCardGlow
 import com.rupleide.netfix.core.dpibypass.launchIntentWithLeanback
 import androidx.compose.foundation.layout.ColumnScope
 import com.rupleide.netfix.ui.components.LocalIsTv
@@ -19,6 +20,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.AcUnit
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
@@ -78,6 +85,7 @@ import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.AppBlocking
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.foundation.background
@@ -117,6 +125,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.rupleide.netfix.core.tgproxy.TgProxyController
@@ -126,7 +135,10 @@ import com.rupleide.netfix.core.dpibypass.ServiceManager
 import com.rupleide.netfix.ui.components.NetFixHaptic
 import com.rupleide.netfix.ui.components.rememberNetFixHaptics
 import com.rupleide.netfix.core.dpibypass.ByeDpiVpnService
+import com.rupleide.netfix.core.dpibypass.AppListMode
 import com.rupleide.netfix.core.dpibypass.appListMode
+import com.rupleide.netfix.core.dpibypass.excludedApps
+import com.rupleide.netfix.core.dpibypass.setExcludedApps
 import com.rupleide.netfix.core.dpibypass.selectedAppsWithDefaults
 import com.rupleide.netfix.core.dpibypass.rememberAiAppChoice
 import com.rupleide.netfix.core.dpibypass.aiAppsToAdd
@@ -136,6 +148,7 @@ import com.rupleide.netfix.data.Mode
 import com.rupleide.netfix.data.appStatus
 import com.rupleide.netfix.data.performanceModeGlobal
 import com.rupleide.netfix.ui.main.liteAnimationsEnabled
+import androidx.compose.material.icons.filled.Bolt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import androidx.lifecycle.repeatOnLifecycle
@@ -143,6 +156,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 private var cachedInstalledApps: List<PackageInfo>? = null
+private var cachedSystemApps: List<PackageInfo> = emptyList()
 
 private val settingsChipIcons = listOf(
     R.drawable.ic_play,
@@ -156,7 +170,20 @@ private val settingsChipIcons = listOf(
     R.drawable.ic_delete
 )
 
+private const val STABLE_PROXY_NOTE = "Включите стабильный прокси, если Telegram-прокси отключается через 10–15 сек. Может повлиять на расход батареи."
+
 private val settingsChips = listOf("Запуск", "Система", "Батарея", "Интерфейс", "DNS", "Совместимость", "Данные", "Отладка", "Сброс")
+
+private enum class SettingsGroup(val chip: String, val section: Int, val stage: Int) {
+    Dns("DNS", 4, 0),
+    Launch("Запуск", 1, 1),
+    Battery("Батарея", 2, 1),
+    Compat("Совместимость", 5, 2),
+    Look("Вид", 3, 2),
+    Logs("Логи", 7, 3),
+    Data("Экспорт", 6, 3),
+    Exit("Сброс", 8, 3)
+}
 
 @Composable
 private fun SettingsChip(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
@@ -167,19 +194,19 @@ private fun SettingsChip(label: String, selected: Boolean, modifier: Modifier, o
     val background by animateColorAsState(
         targetValue = when {
             pressed -> Color(0xFF333333)
-            selected -> Color(0xFF2E2E2E)
-            else -> Color(0xFF242424)
+            selected -> Nf.Selected
+            else -> Nf.Unselected
         },
         animationSpec = tween(280),
         label = "chipBg"
     )
     val border by animateColorAsState(
-        targetValue = if (selected) Color(0x2EFFFFFF) else Color(0x14FFFFFF),
+        targetValue = if (selected) Nf.SelectedLine else Nf.UnselectedLine,
         animationSpec = tween(280),
         label = "chipBorder"
     )
     val textColor by animateColorAsState(
-        targetValue = if (selected) Color(0xFFE4E4E7) else Color(0xFFA1A1AA),
+        targetValue = if (selected) Nf.SelectedText else Color(0xFFA1A1AA),
         animationSpec = tween(280),
         label = "chipText"
     )
@@ -200,8 +227,90 @@ private fun SettingsChip(label: String, selected: Boolean, modifier: Modifier, o
     }
 }
 
-private fun Modifier.trackTop(map: MutableMap<Int, Int>, key: Int): Modifier =
-    this.onGloballyPositioned { map[key] = it.positionInParent().y.toInt() }
+@Composable
+private fun SettingsTile(
+    title: String,
+    value: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier,
+    newId: String,
+    onClick: () -> Unit
+) {
+    val haptics = rememberNetFixHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val shape = RoundedCornerShape(24.dp)
+    val textScale = (1.2f / androidx.compose.ui.platform.LocalDensity.current.fontScale).coerceAtMost(1f)
+    Column(
+        modifier = modifier
+            .nfTvFocus(corner = 24.dp, inside = true)
+            .clip(shape)
+            .background(if (pressed) Color(0xFF2E2E2E) else Nf.Glass)
+            .border(1.dp, Nf.Line, shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = androidx.compose.ui.semantics.Role.Button
+            ) {
+                haptics(NetFixHaptic.Tap)
+                onClick()
+            }
+            .heightIn(min = 112.dp)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.Top
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Box(
+                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x0FFFFFFF)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = Nf.Text, modifier = Modifier.size(20.dp))
+            }
+            com.rupleide.netfix.ui.components.NewBadge(newId, openWhatsNew = false)
+        }
+        Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = Nf.Text, fontSize = 15.sp * textScale, lineHeight = 19.sp * textScale, fontWeight = FontWeight.SemiBold)
+            Text(value, color = Nf.TextSub, fontSize = 12.sp * textScale, lineHeight = 16.sp * textScale, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+private fun SettingsChevron() {
+    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Nf.TextSub, modifier = Modifier.size(20.dp))
+}
+
+@Composable
+private fun BypassModeSheet(visible: Boolean, current: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    com.rupleide.netfix.ui.components.NfBottomSheet(
+        visible = visible,
+        onDismiss = onDismiss,
+        icon = Icons.Default.Public,
+        title = "Режим работы",
+        subtitle = "После смены включите NetFix заново",
+        closeLabel = "Закрыть"
+    ) { entry ->
+        Column(modifier = entry(0)) {
+            listOf(
+                Triple("both", "Telegram и YouTube", R.drawable.ic_bolt) to "Откроет всё сразу, вместе с Discord",
+                Triple("telegram", "Только Telegram", R.drawable.ic_telegram) to "Без VPN, работает один прокси",
+                Triple("youtube", "Только YouTube", R.drawable.ic_youtube) to "Вместе с Discord, без прокси Telegram"
+            ).forEachIndexed { index, (choice, about) ->
+                val (mode, title, icon) = choice
+                if (index > 0) NfDivider()
+                NfRow(
+                    title = title,
+                    subtitle = about,
+                    iconPainter = painterResource(id = icon),
+                    onClick = { onPick(mode) },
+                    trailing = if (mode == current) {
+                        { Icon(Icons.Default.Check, contentDescription = "Выбрано", tint = Nf.Green, modifier = Modifier.size(22.dp)) }
+                    } else null
+                )
+            }
+        }
+    }
+}
 
 private val autoExcludePackages = listOf(
     "ru.gosuslugi.gost",
@@ -315,6 +424,8 @@ fun SettingsTab(
         }
         
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            com.rupleide.netfix.core.debug.AppDebugManager.log("Полное закрытие по кнопке")
+            com.rupleide.netfix.core.debug.Journal.flush()
             kotlin.system.exitProcess(0)
         }, 150L)
     }
@@ -327,13 +438,10 @@ fun SettingsTab(
     var autoConnect by remember { mutableStateOf(false) }
     var openTgOnConnect by remember { mutableStateOf(false) }
     var autoUpdate by remember { mutableStateOf(UpdateManager.isAutoUpdateEnabled(context)) }
-    var isSelectedAppsOnlyMode by remember {
-        mutableStateOf(sharedPrefs.appListMode() == com.rupleide.netfix.core.dpibypass.AppListMode.SelectedAppsOnly)
-    }
+    var appsMode by remember { mutableStateOf(sharedPrefs.appListMode()) }
+    val isSelectedAppsOnlyMode = appsMode == AppListMode.SelectedAppsOnly
+    var outsideApps by remember { mutableStateOf(sharedPrefs.excludedApps()) }
     var rootMode by remember { mutableStateOf(ServiceManager.rootMode(context)) }
-    var scanCheckDiscord by remember {
-        mutableStateOf(com.rupleide.netfix.core.dpibypass.StrategyTester.discordCheckEnabled(sharedPrefs))
-    }
     var tgProxyWakeLock by remember {
         mutableStateOf(sharedPrefs.getBoolean("tg_proxy_wakelock_enabled", false))
     }
@@ -360,6 +468,9 @@ fun SettingsTab(
     var youtubeClientLabel by remember { mutableStateOf(com.rupleide.netfix.core.YoutubeClient.buttonLabel(context)) }
     var showAppsScreen by remember { mutableStateOf(false) }
     val tvApps = LocalIsTv.current
+    var showAnimationsSheet by remember { mutableStateOf(false) }
+    var showDiagnosticsSheet by remember { mutableStateOf(false) }
+    var showVideoServers by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
     var showUnloadDialog by remember { mutableStateOf(false) }
     val compatibilityState = com.rupleide.netfix.ui.components.rememberCompatibilitySettingsState(sharedPrefs)
@@ -503,15 +614,31 @@ fun SettingsTab(
         mutableStateOf(prefs.selectedAppsWithDefaults())
     }
     var installedApps by remember { mutableStateOf<List<PackageInfo>>(emptyList()) }
+    var systemApps by remember { mutableStateOf<List<PackageInfo>>(emptyList()) }
+    var tvLauncherOffer by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(showAppsScreen) {
+        if (!showAppsScreen) return@LaunchedEffect
+        appsMode = sharedPrefs.appListMode()
+        outsideApps = sharedPrefs.excludedApps()
+        selectedApps = sharedPrefs.selectedAppsWithDefaults()
+        tvLauncherOffer = withContext(Dispatchers.IO) { com.rupleide.netfix.core.dpibypass.AppTvLauncher.toOffer(context) }
+    }
+    androidx.compose.runtime.DisposableEffect(showAppsScreen) {
+        val excludedBefore = sharedPrefs.excludedApps()
+        onDispose {
+            val changed = sharedPrefs.appListMode() == AppListMode.AllExceptSelected && sharedPrefs.excludedApps() != excludedBefore
+            if (changed && ServiceManager.isConnected) ServiceManager.restart(context.applicationContext, Mode.VPN)
+        }
+    }
     var appsLoaded by remember { mutableStateOf(false) }
     var appsFailed by remember { mutableStateOf(false) }
     var appsReloadKey by remember { mutableStateOf(0) }
     val savedInstalledSelectedCount = remember { sharedPrefs.getInt("selected_apps_installed_count", -1) }
-    val actualSelectedCount = remember(selectedApps, installedApps) {
+    val actualSelectedCount = remember(selectedApps, installedApps, systemApps) {
         if (installedApps.isEmpty()) {
             if (savedInstalledSelectedCount >= 0) savedInstalledSelectedCount else selectedApps.size
         } else {
-            val installedSet = installedApps.map { pkg -> pkg.packageName }.toSet()
+            val installedSet = (installedApps + systemApps).map { pkg -> pkg.packageName }.toSet()
             selectedApps.count { name -> name in installedSet }
         }
     }
@@ -527,29 +654,41 @@ fun SettingsTab(
         val cached = cachedInstalledApps
         if (cached != null && appsReloadKey == 0) {
             installedApps = cached
+            systemApps = cachedSystemApps
             appsLoaded = true
             return@LaunchedEffect
         }
         if (appsReloadKey == 0) delay(900)
         try {
-            val loaded = withContext(Dispatchers.IO) {
+            val (loaded, hidden) = withContext(Dispatchers.IO) {
                 val pm = context.packageManager
-                pm.getInstalledPackages(PackageManager.GET_META_DATA)
-                    .filter { pkg ->
+                val launchers = if (com.rupleide.netfix.core.dpibypass.AppTvLauncher.isTv(sharedPrefs)) {
+                    com.rupleide.netfix.core.dpibypass.AppTvLauncher.installed(context)
+                } else {
+                    emptySet()
+                }
+                val (usual, system) = pm.getInstalledPackages(PackageManager.GET_META_DATA)
+                    .partition { pkg ->
                         val flags = pkg.applicationInfo?.flags ?: 0
                         val isSystem = (flags and ApplicationInfo.FLAG_SYSTEM) != 0
                         val isUpdatedSystem = (flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-                        isUpdatedSystem || !isSystem || pm.launchIntentWithLeanback(pkg.packageName) != null
+                        isUpdatedSystem || !isSystem || pkg.packageName in launchers || pm.launchIntentWithLeanback(pkg.packageName) != null
                     }
+                val sorted = usual
                     .map { pkg ->
                         val label = pkg.applicationInfo?.let { pm.getApplicationLabel(it).toString() } ?: pkg.packageName
                         label to pkg
                     }
                     .sortedBy { it.first.lowercase() }
                     .map { it.second }
+                sorted to system.filter { pkg ->
+                    pm.checkPermission(android.Manifest.permission.INTERNET, pkg.packageName) == PackageManager.PERMISSION_GRANTED
+                }
             }
             cachedInstalledApps = loaded
+            cachedSystemApps = hidden
             installedApps = loaded
+            systemApps = hidden
             appsLoaded = true
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -560,28 +699,6 @@ fun SettingsTab(
 
     val settingsScroll = rememberScrollState()
     val stage = rememberStagedLevel(3)
-    val sectionTops = remember { mutableStateMapOf<Int, Int>() }
-    val barHeightPx = with(density) { 52.dp.roundToPx() }
-    val barNaturalPx = with(density) { 57.dp.roundToPx() }
-    var viewportPx by remember { mutableStateOf(0) }
-    val activeChip by remember {
-        derivedStateOf {
-            val maxScroll = settingsScroll.maxValue
-            val scrolled = settingsScroll.value
-            if (maxScroll > 0 && scrolled >= maxScroll - 12) {
-                settingsChips.lastIndex
-            } else {
-                val progress = if (maxScroll > 0) scrolled.toFloat() / maxScroll else 0f
-                val threshold = scrolled + (progress * viewportPx * 0.8f).toInt()
-                var active = 0
-                settingsChips.indices.forEach { index ->
-                    val top = sectionTops[index] ?: Int.MAX_VALUE
-                    if (top - barHeightPx - 24 <= threshold) active = index
-                }
-                active
-            }
-        }
-    }
     var debugEnabled by remember { mutableStateOf(com.rupleide.netfix.core.debug.AppDebugManager.isLoggingEnabled()) }
     var vendorIntent by remember { mutableStateOf<android.content.Intent?>(null) }
     LaunchedEffect(context) {
@@ -618,53 +735,152 @@ fun SettingsTab(
             restartIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
             context.startActivity(restartIntent)
         }
+        com.rupleide.netfix.core.debug.Journal.flush()
         java.lang.System.exit(0)
     }
 
     val tv = LocalIsTv.current
     var tvSection by remember { mutableIntStateOf(0) }
     val sectionListEntry = remember { FocusRequester() }
-    val shown: (Int) -> Boolean = { !tv || tvSection == it }
+    val animationLevels = listOf(
+        "Обычные" to "Все эффекты",
+        "Упрощённые" to "Простой глобус на главной",
+        "Выключены" to "Без анимаций и эффектов"
+    )
+    val animationLevel = when {
+        performanceMode -> 2
+        liteAnimations -> 1
+        else -> 0
+    }
+    val groupTops = remember { mutableStateMapOf<SettingsGroup, Int>() }
+    val animationsOn = com.rupleide.netfix.ui.main.rememberAnimationsEnabled()
+    val currentStage by androidx.compose.runtime.rememberUpdatedState(stage)
+    val chipBarPx = with(density) { 52.dp.roundToPx() }
+    val pageTopPx = with(density) { 20.dp.roundToPx() }
+    val chipPaddingPx = with(density) { 8.dp.roundToPx() }
+    var chipBarTop by remember { mutableIntStateOf(Int.MAX_VALUE) }
+    var viewportPx by remember { mutableIntStateOf(0) }
+    var jumpedTo by remember { mutableStateOf<Pair<SettingsGroup, Int>?>(null) }
+    val activeGroup by remember {
+        derivedStateOf {
+            val scrolled = settingsScroll.value
+            val max = settingsScroll.maxValue
+            val nearEnd = if (max > 0) ((scrolled.toFloat() / max - 0.6f) / 0.4f).coerceAtLeast(0f) else 0f
+            val threshold = scrolled + (nearEnd * viewportPx * 0.8f).toInt()
+            val jumped = jumpedTo
+            when {
+                jumped != null && jumped.second == scrolled -> jumped.first
+                max > 0 && scrolled >= max - 12 -> SettingsGroup.entries.last()
+                else -> SettingsGroup.entries.lastOrNull { (groupTops[it] ?: Int.MAX_VALUE) - chipBarPx - 24 <= threshold } ?: SettingsGroup.entries.first()
+            }
+        }
+    }
+    suspend fun scrollToGroup(group: SettingsGroup?) {
+        val top = group?.let { (groupTops[it] ?: 0) - chipBarPx - with(density) { 8.dp.roundToPx() } } ?: 0
+        if (animationsOn) settingsScroll.animateScrollTo(top.coerceAtLeast(0)) else settingsScroll.scrollTo(top.coerceAtLeast(0))
+        jumpedTo = group?.let { it to settingsScroll.value }
+    }
     LaunchedEffect(com.rupleide.netfix.data.settingsSectionRequestGlobal) {
         val section = com.rupleide.netfix.data.settingsSectionRequestGlobal ?: return@LaunchedEffect
-        delay(500)
         if (tv) {
+            delay(500)
             tvSection = section
         } else {
-            val top = sectionTops[section]
-            if (top != null) settingsScroll.animateScrollTo((top - barHeightPx - 12).coerceAtLeast(0))
+            kotlinx.coroutines.withTimeoutOrNull(1_000L) {
+                while (currentStage < 3) delay(30)
+            }
+            delay(80)
+            scrollToGroup(SettingsGroup.entries.firstOrNull { it.section == section })
         }
         com.rupleide.netfix.data.settingsSectionRequestGlobal = null
     }
 
-    val sectionsContent: @Composable ColumnScope.() -> Unit = {
-            if (!tv && aggressiveFirmware != null && !tgProxyWakeLock && !isStableProxyHintDismissed) {
-                com.rupleide.netfix.ui.components.StableProxyHintCard(
-                    firmware = aggressiveFirmware,
-                    onEnable = {
-                        BypassGuard.guarded(context) {
-                            tgProxyWakeLock = true
-                            sharedPrefs.edit().putBoolean("tg_proxy_wakelock_enabled", true).apply()
-                        }
-                    },
-                    onDismiss = {
-                        isStableProxyHintDismissed = true
-                        sharedPrefs.edit().putBoolean(com.rupleide.netfix.ui.components.STABLE_PROXY_HINT_DISMISSED_KEY, true).apply()
-                    }
-                )
+    val stableProxyRow: @Composable () -> Unit = {
+        NfSwitchRow(
+            title = "Режим стабильного прокси",
+            subtitle = "Если прокси Telegram отключается",
+            icon = Icons.Default.Timer,
+            checked = tgProxyWakeLock,
+            onCheckedChange = { checked ->
+                BypassGuard.guarded {
+                    tgProxyWakeLock = checked
+                    sharedPrefs.edit().putBoolean("tg_proxy_wakelock_enabled", checked).apply()
+                }
             }
+        )
+    }
+    val autostartRow: @Composable () -> Unit = {
+        NfSwitchRow(
+            title = "Автозапуск",
+            subtitle = "Запуск при загрузке устройства",
+            icon = Icons.Default.PowerSettingsNew,
+            checked = autostart,
+            onCheckedChange = { checked ->
+                autostart = checked
+                TgProxyController.setAutostartEnabled(context, checked)
+            }
+        )
+    }
+    var logsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val exitSection: @Composable () -> Unit = {
+        NfSection(
+            title = "Выключение",
+            modifier = Modifier.nfEnter(if (tv) 9 else 1),
+            note = if (tv) null else "При запуске в фоне NetFix сам не поднимется, если система его закроет."
+        ) {
+            if (!tv) {
+                NfRow(
+                    title = "Запустить в фоне и выйти",
+                    subtitle = "Обход работает, приложение закрыто",
+                    icon = Icons.Default.ExitToApp,
+                    onClick = { showUnloadDialog = true },
+                    trailing = { NfValueTrailing() }
+                )
+                NfDivider()
+            }
+            NfRow(
+                title = "Полное закрытие",
+                subtitle = if (tv) "Остановить все службы и выгрузить" else "Остановить всё и выйти",
+                icon = if (tv) Icons.Default.ExitToApp else Icons.Default.PowerSettingsNew,
+                onClick = { performFullExit() },
+                trailing = { NfMiniButton("Выйти", onClick = { performFullExit() }) }
+            )
+        }
+    }
+    val autoUpdateRow: @Composable () -> Unit = {
+        NfSwitchRow(
+            title = "Автообновление",
+            subtitle = "Автоматическая проверка обновлений в фоне",
+            icon = Icons.Default.Update,
+            checked = autoUpdate,
+            onCheckedChange = { checked ->
+                autoUpdate = checked
+                UpdateManager.setAutoUpdateEnabled(context, checked)
+            }
+        )
+    }
+    val helperRow: @Composable () -> Unit = {
+        NfRow(
+            title = "Помощник",
+            newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.HELP_108,
+            subtitle = "Проверит, что не так, и предложит исправления по одному",
+            icon = Icons.Default.Help,
+            onClick = { com.rupleide.netfix.data.helpOpenRequestGlobal = "" },
+            trailing = { NfValueTrailing() }
+        )
+    }
 
-            if (shown(0)) NfSection(
+    val sectionsContent: @Composable ColumnScope.((Int) -> Boolean) -> Unit = { shown ->
+            if (tv && shown(0)) NfSection(
                 title = "Запуск",
-                modifier = Modifier.nfEnter(1).trackTop(sectionTops, 0),
-                note = "Включите стабильный прокси, если Telegram-прокси отключается через 10–15 сек. Может повлиять на расход батареи."
+                modifier = Modifier.nfEnter(1),
+                note = STABLE_PROXY_NOTE
             ) {
                 NfRow(
                     title = "Режим работы",
                     subtitle = "Какие сервисы обходить",
                     iconPainter = painterResource(id = R.drawable.ic_bolt),
-                    modifier = if (tv) Modifier else Modifier.focusRequester(focusRequester),
-                    onClick = { BypassGuard.guarded(context) { showBypassModeDialog = true } },
+                    onClick = { BypassGuard.guarded { showBypassModeDialog = true } },
                     trailing = {
                         NfValueTrailing(
                             when (bypassMode) {
@@ -678,7 +894,9 @@ fun SettingsTab(
                 NfDivider()
                 NfRow(
                     title = "Обход приложений",
+                    newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.SITES_108,
                     subtitle = when {
+                        appsMode == AppListMode.AllExceptSelected && outsideApps.isNotEmpty() -> "Все, кроме отмеченных · ${outsideApps.size}"
                         !isSelectedAppsOnlyMode -> "Обход для всех приложений"
                         actualSelectedCount > 0 -> "Только нужные · выбрано $actualSelectedCount"
                         else -> "Выберите приложения, которые не открываются"
@@ -688,68 +906,27 @@ fun SettingsTab(
                     trailing = { NfValueTrailing() }
                 )
                 NfDivider()
-                NfSwitchRow(
-                    title = "Проверять Discord",
-                    newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.DISCORD,
-                    subtitle = if (scanCheckDiscord) {
-                        "Подбор способа учитывает и YouTube, и Discord"
-                    } else {
-                        "Подбор смотрит только на YouTube. Включите, если нужен Discord"
-                    },
-                    icon = Icons.Default.Forum,
-                    checked = scanCheckDiscord,
-                    onCheckedChange = { checked ->
-                        scanCheckDiscord = checked
-                        sharedPrefs.edit().putBoolean(com.rupleide.netfix.core.dpibypass.StrategyTester.KEY_SCAN_CHECK_DISCORD, checked).apply()
-                    }
+                com.rupleide.netfix.ui.components.DiscordCheckRow()
+                com.rupleide.netfix.ui.components.AutoSwitchRow()
+                NfDivider()
+                NfRow(
+                    title = "Плеер YouTube",
+                    subtitle = "Что открывает кнопка YouTube на главной",
+                    iconPainter = painterResource(id = R.drawable.ic_youtube),
+                    newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TV_YOUTUBE_107,
+                    onClick = { showYoutubePlayerSheet = true },
+                    trailing = { NfValueTrailing(if (youtubePlayerMode == "smarttube") "SmartTube" else youtubeClientLabel) }
                 )
                 NfDivider()
-                if (tv) {
-                    NfRow(
-                        title = "Плеер YouTube",
-                        subtitle = "Что открывает кнопка YouTube на главной",
-                        iconPainter = painterResource(id = R.drawable.ic_youtube),
-                        newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TV_YOUTUBE_107,
-                        onClick = { showYoutubePlayerSheet = true },
-                        trailing = { NfValueTrailing(if (youtubePlayerMode == "smarttube") "SmartTube" else youtubeClientLabel) }
-                    )
-                    NfDivider()
-                } else {
-                    NfRow(
-                        title = "Приложение YouTube",
-                        subtitle = "Что открывает кнопка YouTube на главной",
-                        iconPainter = painterResource(id = R.drawable.ic_youtube),
-                        newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.VIDEO_FALLBACK_107,
-                        onClick = { showYoutubeClientSheet = true },
-                        trailing = { NfValueTrailing(youtubeClientLabel) }
-                    )
-                    NfDivider()
-                }
-                NfSwitchRow(
-                    title = "Режим стабильного прокси",
-                    subtitle = "Если прокси Telegram отключается",
-                    icon = Icons.Default.Timer,
-                    checked = tgProxyWakeLock,
-                    onCheckedChange = { checked ->
-                        BypassGuard.guarded(context) {
-                            tgProxyWakeLock = checked
-                            sharedPrefs.edit().putBoolean("tg_proxy_wakelock_enabled", checked).apply()
-                        }
-                    }
-                )
+                stableProxyRow()
             }
 
-            if (shown(1)) NfSection(title = "Система", modifier = Modifier.nfEnter(2).trackTop(sectionTops, 1)) {
-                NfSwitchRow(
-                    title = "Автозапуск",
-                    subtitle = "Запуск при загрузке устройства",
-                    icon = Icons.Default.PowerSettingsNew,
-                    checked = autostart,
-                    onCheckedChange = { checked ->
-                        autostart = checked
-                        TgProxyController.setAutostartEnabled(context, checked)
-                    }
-                )
+            if (shown(1)) NfSection(
+                title = if (tv) "Система" else "Запуск",
+                modifier = Modifier.nfEnter(2),
+                note = if (tv) null else STABLE_PROXY_NOTE
+            ) {
+                autostartRow()
                 if (autostart && tv && com.rupleide.netfix.core.compat.CompatibilityManager.accessibilityAutostartEnabled(sharedPrefs)) {
                     NfDivider()
                     val openAccessibility = {
@@ -803,23 +980,14 @@ fun SettingsTab(
                     }
                 )
                 NfDivider()
-                NfSwitchRow(
-                    title = "Автообновление",
-                    subtitle = "Автоматическая проверка обновлений в фоне",
-                    icon = Icons.Default.Update,
-                    checked = autoUpdate,
-                    onCheckedChange = { checked ->
-                        autoUpdate = checked
-                        UpdateManager.setAutoUpdateEnabled(context, checked)
-                    }
-                )
+                if (tv) autoUpdateRow() else stableProxyRow()
             }
 
             if (stage >= 1) {
                 if (shown(2)) NfSection(
                     title = "Батарея и разрешения",
-                    modifier = Modifier.nfEnter(3).trackTop(sectionTops, 2),
-                    note = "Запуск в фоне закроет приложение полностью для экономии памяти, без Watchdog."
+                    modifier = Modifier.nfEnter(3),
+                    note = if (tv) "При запуске в фоне NetFix сам не поднимется, если система его закроет." else null
                 ) {
                     NfRow(
                         title = "Оптимизация батареи",
@@ -843,53 +1011,52 @@ fun SettingsTab(
                     if (vendorIntent != null) {
                         NfDivider()
                         NfRow(
-                            title = "Автозапуск (вендор)",
+                            title = if (tv) "Автозапуск (вендор)" else "Автозапуск в настройках телефона",
                             subtitle = "Системные настройки фоновой работы",
                             icon = Icons.Default.Settings,
                             onClick = { VendorAutoStartHelper.openVendorAutoStartSettings(context) },
                             trailing = { NfMiniButton("Настроить", onClick = { VendorAutoStartHelper.openVendorAutoStartSettings(context) }) }
                         )
                     }
-                    NfDivider()
-                    NfRow(
-                        title = "Запустить в фоне и выйти",
-                        subtitle = "Запустит обход и закроет приложение",
-                        icon = Icons.Default.ExitToApp,
-                        onClick = { showUnloadDialog = true },
-                        trailing = { NfMiniButton("Запуск", onClick = { showUnloadDialog = true }) }
-                    )
+                    if (tv) {
+                        NfDivider()
+                        NfRow(
+                            title = "Запустить в фоне и выйти",
+                            subtitle = "Запустит обход и закроет приложение",
+                            icon = Icons.Default.ExitToApp,
+                            onClick = { showUnloadDialog = true },
+                            trailing = { NfMiniButton("Запуск", onClick = { showUnloadDialog = true }) }
+                        )
+                    }
                 }
             }
 
             if (stage >= 1) {
-                if (shown(3)) NfSection(title = "Интерфейс", modifier = Modifier.nfEnter(4).trackTop(sectionTops, 3)) {
-                    NfSwitchRow(
-                        title = "Режим максимальной производительности",
-                        subtitle = "Отключает анимации и визуальные эффекты",
-                        icon = Icons.Default.Speed,
-                        checked = performanceMode,
-                        onCheckedChange = { checked ->
-                            performanceMode = checked
-                            performanceModeGlobal = checked
-                            sharedPrefs.edit().putBoolean("performance_mode", checked).apply()
-                        }
+                if (shown(3)) NfSection(title = if (tv) "Интерфейс" else "Вид и обновления", modifier = Modifier.nfEnter(4)) {
+                    if (!tv) {
+                        autoUpdateRow()
+                        NfDivider()
+                    }
+                    NfRow(
+                        title = "Анимации",
+                        subtitle = "Меньше анимаций, меньше нагрев",
+                        icon = Icons.Default.Animation,
+                        onClick = { showAnimationsSheet = true },
+                        trailing = { NfValueTrailing(animationLevels[animationLevel].first) }
                     )
                     NfDivider()
                     NfSwitchRow(
-                        title = "Оптимизация анимаций на главном экране",
-                        subtitle = "Упрощённый глобус без размытия: меньше нагрев и расход батареи",
-                        icon = Icons.Default.Animation,
-                        enabled = !performanceMode,
-                        checked = liteAnimations,
-                        onCheckedChange = { checked ->
-                            liteAnimations = checked
-                            sharedPrefs.edit().putBoolean(com.rupleide.netfix.ui.main.LITE_ANIMATIONS_KEY, checked).apply()
-                        }
+                        title = "Новогодняя тема",
+                        newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.NEW_YEAR_108,
+                        subtitle = "Снег и гирлянда на главном экране",
+                        icon = Icons.Default.AcUnit,
+                        checked = com.rupleide.netfix.ui.newyear.NewYear.on,
+                        onCheckedChange = { com.rupleide.netfix.ui.newyear.NewYear.set(sharedPrefs, it) }
                     )
                     NfDivider()
                     NfSwitchRow(
                         title = "Показывать QR-коды",
-                        subtitle = if (isTv) "Включено автоматически для Смарт ТВ" else "Отображать QR-коды вместе с ссылками",
+                        subtitle = if (isTv) "Включено автоматически для Смарт ТВ" else "Вместе со ссылками",
                         icon = Icons.Default.QrCode,
                         enabled = !isTv,
                         checked = qrCodesEnabled,
@@ -898,8 +1065,8 @@ fun SettingsTab(
                             sharedPrefs.edit().putBoolean("qr_codes_enabled", checked).apply()
                         }
                     )
-                    NfDivider()
                     if (isTv) {
+                        NfDivider()
                         val railPinned = com.rupleide.netfix.ui.components.rememberTvRailPinned()
                         NfSwitchRow(
                             title = "Меню слева всегда открыто",
@@ -911,39 +1078,31 @@ fun SettingsTab(
                                 sharedPrefs.edit().putBoolean(com.rupleide.netfix.ui.components.TV_RAIL_PINNED_KEY, checked).apply()
                             }
                         )
-                        NfDivider()
                     }
-                    NfRow(
-                        title = "Сбросить онбординг",
-                        subtitle = "Приветственный экран при перезапуске",
-                        icon = Icons.Default.Replay,
-                        onClick = { performOnboardingReset() },
-                        trailing = { NfMiniButton("Сбросить", onClick = { performOnboardingReset() }) }
-                    )
                 }
             }
 
-            if (stage >= 2) {
+            if (!tv || stage >= 2) {
                 if (shown(4)) NfSection(
                     title = "DNS",
-                    modifier = Modifier.nfEnter(5).trackTop(sectionTops, 4),
-                    note = "DNS внутри туннеля работает только для приложений из «Обхода приложений». Маршрутизация DNS действует на ${if (tvSingleFocus) "всю приставку" else "весь телефон"}, даже на банки и другие приложения вне NetFix. Если она включена, DNS внутри туннеля не действует."
+                    modifier = Modifier.nfEnter(5),
+                    note = "DNS внутри туннеля работает только в NetFix. Маршрутизация DNS действует на ${if (tvSingleFocus) "всю приставку" else "весь телефон"} и отключает DNS внутри туннеля."
                 ) {
-                    TunnelDnsRows(compatibilityState)
+                    TunnelDnsRows(compatibilityState, showSecure = tv)
                     NfDivider()
                     NfRow(
                         title = "Маршрутизация DNS",
                         subtitle = if (tvSingleFocus) "Частный DNS на всю приставку" else "Частный DNS на весь телефон",
-                        icon = Icons.Default.Dns,
+                        icon = if (tv) Icons.Default.Dns else Icons.Default.AltRoute,
                         onClick = {
-                            BypassGuard.guarded(context) {
+                            BypassGuard.guarded {
                                 com.rupleide.netfix.core.debug.AppDebugManager.log("Открыт диалог выбора DNS-серверов")
                                 showDnsDialog = true
                             }
                         },
                         trailing = { NfValueTrailing(shortDnsName) }
                     )
-                    DnsCatalogRow()
+                    if (tv) DnsCatalogRow()
                     if (isPrivateDnsBlocking && isCustomDnsSelected) {
                         val warnShape = RoundedCornerShape(14.dp)
                         Row(
@@ -965,7 +1124,7 @@ fun SettingsTab(
                             Icon(Icons.Default.Warning, contentDescription = null, tint = Nf.Yellow, modifier = Modifier.size(22.dp))
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = "Приватный DNS Android включён",
+                                    text = "Частный DNS Android включён",
                                     color = Nf.Yellow,
                                     fontSize = 14.sp,
                                     lineHeight = 18.sp,
@@ -991,14 +1150,14 @@ fun SettingsTab(
             if (stage >= 2) {
                 if (shown(5)) NfSection(
                     title = "Совместимость",
-                    modifier = Modifier.nfEnter(6).trackTop(sectionTops, 5),
-                    note = "Всё новое из этой версии уже включено. Обычно здесь ничего менять не нужно."
+                    modifier = Modifier.nfEnter(6),
+                    note = if (compatibilityState.usesEverythingNew) "Всё новое из этой версии уже включено. Обычно здесь ничего менять не нужно." else null
                 ) {
-                    CompatibilitySettingsRows(compatibilityState) {
+                    CompatibilitySettingsRows(compatibilityState, onVideoServers = { showVideoServers = true }) {
                         NfDivider()
                         NfSwitchRow(
                             title = "Обход через root",
-                            subtitle = "Нужен root. Работает без VPN, только для выбранных приложений и IPv4",
+                            subtitle = "Нужен root. Работает без VPN, только для выбранных приложений и IPv4. DNS для нейросетей с ним не работает",
                             icon = Icons.Default.Settings,
                             checked = rootMode,
                             onCheckedChange = { checked ->
@@ -1008,12 +1167,12 @@ fun SettingsTab(
                                         android.widget.Toast.LENGTH_LONG).show()
                                     return@NfSwitchRow
                                 }
-                                BypassGuard.guarded(context) {
+                                BypassGuard.guarded {
                                     rootMode = checked
                                     sharedPrefs.edit().putBoolean("byedpi_root_mode", checked).apply()
                                     if (checked) {
-                                        isSelectedAppsOnlyMode = true
-                                        sharedPrefs.setAppListMode(com.rupleide.netfix.core.dpibypass.AppListMode.SelectedAppsOnly)
+                                        appsMode = AppListMode.SelectedAppsOnly
+                                        sharedPrefs.setAppListMode(AppListMode.SelectedAppsOnly)
                                     }
                                 }
                             }
@@ -1022,33 +1181,36 @@ fun SettingsTab(
                 }
             }
 
+            if (!tv && shown(8)) exitSection()
+
             if (stage >= 2) {
                 if (shown(6)) NfSection(
                     title = "Экспорт и импорт",
-                    modifier = Modifier.nfEnter(7).trackTop(sectionTops, 6),
-                    note = "В файле все способы, их названия, выбор и результаты проверки для Wi-Fi и мобильной сети. Его можно загрузить на другом телефоне."
+                    modifier = Modifier.nfEnter(7),
+                    note = if (tv) "В файле все способы, их названия, выбор и результаты проверки для Wi-Fi и мобильной сети. Его можно загрузить на другом телефоне." else null
                 ) {
                     NfRow(
                         title = "Экспорт всех данных",
-                        subtitle = "Способы, названия и результаты для Wi-Fi и мобильной сети",
+                        subtitle = if (tv) "Способы, названия и результаты для Wi-Fi и мобильной сети" else "Способы, их названия и результаты",
                         icon = Icons.Default.Upload,
                         onClick = { runExport() },
-                        trailing = { NfMiniButton("Экспорт", onClick = { runExport() }) }
+                        trailing = { if (tv) NfMiniButton("Экспорт", onClick = { runExport() }) else NfValueTrailing() }
                     )
                     NfDivider()
                     NfRow(
                         title = "Импорт данных",
-                        subtitle = "Файл экспорта NetFix",
+                        subtitle = if (tv) "Файл экспорта NetFix" else "Из файла NetFix, в том числе с другого телефона",
                         icon = Icons.Default.Download,
                         onClick = { runImport() },
-                        trailing = { NfMiniButton("Импорт", onClick = { runImport() }) }
+                        trailing = { if (tv) NfMiniButton("Импорт", onClick = { runImport() }) else NfValueTrailing() }
                     )
                 }
             }
 
             if (stage >= 3) {
-                if (shown(7)) NfSection(title = "Отладка", modifier = Modifier.nfEnter(8).trackTop(sectionTops, 7)) {
-                    if (com.rupleide.netfix.BuildConfig.DEBUG) {
+                if (shown(7)) {
+                    val journalRows: @Composable () -> Unit = {
+                    if (com.rupleide.netfix.core.debug.AppDebugManager.alwaysOn) {
                         NfRow(
                             title = "Запись логов",
                             subtitle = "Всегда включена в этой сборке. Логи хранятся на устройстве",
@@ -1057,7 +1219,7 @@ fun SettingsTab(
                     } else {
                         NfSwitchRow(
                             title = "Запись логов",
-                            subtitle = "Записывать историю действий в память",
+                            subtitle = "Поможет понять, почему что-то не работает",
                             icon = Icons.Default.BugReport,
                             checked = debugEnabled,
                             onCheckedChange = { checked ->
@@ -1074,26 +1236,18 @@ fun SettingsTab(
                         onClick = { showDebugMenuDialog = true },
                         trailing = { NfValueTrailing() }
                     )
-                    NfDivider()
+                    }
+                    val supportRow: @Composable () -> Unit = {
                     NfRow(
-                        title = "Поделиться диагностикой",
+                        title = "Диагностика для поддержки",
                         subtitle = "Файл с настройками сети и ошибками. Адреса и ключи скрыты",
                         icon = Icons.Default.Share,
-                        onClick = {
-                            val appContext = context.applicationContext
-                            android.widget.Toast.makeText(appContext, "Проверяю видео YouTube, это займёт до 20 секунд", android.widget.Toast.LENGTH_LONG).show()
-                            Thread {
-                                val message = com.rupleide.netfix.core.debug.DiagnosticReport.shareOrSave(appContext)
-                                if (message != null) {
-                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                        android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
-                                    }
-                                }
-                            }.start()
-                        },
+                        onClick = { showDiagnosticsSheet = true },
                         trailing = { NfValueTrailing() }
                     )
-                    NfDivider()
+                    }
+                    val testingRows: @Composable () -> Unit = {
+                    if (tv || com.rupleide.netfix.BuildConfig.BUILD_TYPE != "release") NfDivider()
                     if (com.rupleide.netfix.BuildConfig.BUILD_TYPE != "release") {
                     NfRow(
                         title = "Проверка видео YouTube",
@@ -1110,7 +1264,7 @@ fun SettingsTab(
                             Thread {
                                 com.rupleide.netfix.core.debug.VideoCheck.run(appContext)
                                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                    android.widget.Toast.makeText(appContext, "Готово. Теперь нажмите «Поделиться диагностикой»", android.widget.Toast.LENGTH_LONG).show()
+                                    android.widget.Toast.makeText(appContext, "Готово. Теперь нажмите «Диагностика для поддержки»", android.widget.Toast.LENGTH_LONG).show()
                                 }
                             }.start()
                         },
@@ -1119,7 +1273,7 @@ fun SettingsTab(
                     NfDivider()
                     NfRow(
                         title = "Глубокий подбор способа",
-                        subtitle = if (com.rupleide.netfix.core.dpibypass.DeepTune.isRunning) com.rupleide.netfix.core.dpibypass.DeepTune.progress + ". Нажмите, чтобы остановить\n" + com.rupleide.netfix.core.dpibypass.DeepTune.reportText else if (com.rupleide.netfix.core.dpibypass.DeepTune.progress.isNotBlank()) com.rupleide.netfix.core.dpibypass.DeepTune.progress + "\n" + com.rupleide.netfix.core.dpibypass.DeepTune.reportText else "Ищет способ лучше текущего по скорости видео и числу открытых сайтов, 5-10 минут. Хуже не сделает: текущий способ меняется, только если новый подтвердился дважды",
+                        subtitle = if (com.rupleide.netfix.core.dpibypass.DeepTune.isRunning) com.rupleide.netfix.core.dpibypass.DeepTune.progress + ". Нажмите, чтобы остановить\n" + com.rupleide.netfix.core.dpibypass.DeepTune.reportText else if (com.rupleide.netfix.core.dpibypass.DeepTune.progress.isNotBlank()) com.rupleide.netfix.core.dpibypass.DeepTune.progress + "\n" + com.rupleide.netfix.core.dpibypass.DeepTune.reportText else "Ищет способ лучше текущего, 5–10 минут. Если не найдёт, оставит ваш",
                         icon = Icons.Default.PlayCircle,
                         onClick = {
                             if (com.rupleide.netfix.core.dpibypass.DeepTune.isRunning) {
@@ -1134,8 +1288,9 @@ fun SettingsTab(
                         },
                         trailing = { NfValueTrailing() }
                     )
-                    NfDivider()
-                    if (com.rupleide.netfix.core.dpibypass.DeepTune.hasPrevious(context)) {
+                    val canRevertTune = com.rupleide.netfix.core.dpibypass.DeepTune.hasPrevious(context)
+                    if (tv || canRevertTune) NfDivider()
+                    if (canRevertTune) {
                         NfRow(
                             title = "Вернуть способ до глубокого подбора",
                             subtitle = "Вернёт тот, что стоял раньше",
@@ -1143,31 +1298,49 @@ fun SettingsTab(
                             onClick = { com.rupleide.netfix.core.dpibypass.DeepTune.revert(context) },
                             trailing = { NfValueTrailing() }
                         )
-                        NfDivider()
+                        if (tv) NfDivider()
                     }
                     }
-                    NfRow(
-                        title = "Помощник",
-                        newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.HELP,
-                        subtitle = "Проверит, что не так, и предложит исправления по одному",
-                        icon = Icons.Default.Help,
-                        onClick = { com.rupleide.netfix.data.helpOpenRequestGlobal = "" },
-                        trailing = { NfValueTrailing() }
-                    )
+                    }
+                    NfSection(title = if (tv) "Отладка" else "Логи и диагностика", modifier = Modifier.nfEnter(8)) {
+                        if (tv) {
+                            journalRows()
+                            NfDivider()
+                            supportRow()
+                            NfDivider()
+                            NfRow(
+                                title = "Проверить серверы видео",
+                                newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.FIXES_108,
+                                subtitle = "Какие серверы YouTube назначил вашей сети и открываются ли они",
+                                icon = Icons.Default.PlayCircle,
+                                onClick = { showVideoServers = true },
+                                trailing = { NfValueTrailing() }
+                            )
+                            testingRows()
+                            helperRow()
+                        } else {
+                            val logsShown = logsOpen || com.rupleide.netfix.core.dpibypass.DeepTune.isRunning
+                            supportRow()
+                            NfDivider()
+                            com.rupleide.netfix.ui.components.NfFoldRow(
+                                title = "Дополнительно",
+                                subtitle = "Запись и просмотр логов",
+                                open = logsShown,
+                                onToggle = { logsOpen = !logsOpen }
+                            )
+                            com.rupleide.netfix.ui.components.NfFold(logsShown) {
+                                Column {
+                                    NfDivider()
+                                    journalRows()
+                                    testingRows()
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            if (stage >= 3) {
-                if (shown(8)) NfSection(title = "Выключение", modifier = Modifier.nfEnter(9).trackTop(sectionTops, 8)) {
-                    NfRow(
-                        title = "Полное закрытие",
-                        subtitle = "Остановить все службы и выгрузить",
-                        icon = Icons.Default.ExitToApp,
-                        onClick = { performFullExit() },
-                        trailing = { NfMiniButton("Выйти", onClick = { performFullExit() }) }
-                    )
-                }
-            }
+            if (tv && shown(8)) exitSection()
 
             if (stage >= 3) {
                 if (shown(8)) NfSection(
@@ -1196,18 +1369,6 @@ fun SettingsTab(
                     )
                 }
             }
-
-            if (stage >= 3 && !tv) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("NetFix $versionName", color = Nf.Muted, fontSize = 12.sp, lineHeight = 16.sp)
-                    Text("Настройки сохраняются сразу", color = Nf.Muted, fontSize = 12.sp, lineHeight = 16.sp)
-                }
-            }
     }
 
     Box(
@@ -1231,8 +1392,11 @@ fun SettingsTab(
                             iconRes = settingsChipIcons[index],
                             selected = tvSection == index,
                             onFocus = { tvSection = index },
-                            modifier = (if (index == 0) Modifier.focusRequester(focusRequester) else Modifier)
-                                .then(if (index == tvSection) Modifier.focusRequester(sectionListEntry) else Modifier),
+                            modifier = if (index == tvSection) {
+                                Modifier.focusRequester(focusRequester).focusRequester(sectionListEntry)
+                            } else {
+                                Modifier
+                            },
                             danger = index == settingsChips.lastIndex
                         )
                     }
@@ -1243,7 +1407,7 @@ fun SettingsTab(
                         fontWeight = FontWeight.Medium
                     )
                 },
-                right = { sectionsContent() }
+                right = { sectionsContent { it == tvSection } }
             )
         } else {
         Box(
@@ -1262,40 +1426,160 @@ fun SettingsTab(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 NfScreenTitle("Настройки", Modifier.nfEnter(0))
-
-                Spacer(modifier = Modifier.height(36.dp))
-
-                sectionsContent()
-            }
-
-            val chipsScroll = rememberScrollState()
-            val chipBounds = remember { mutableStateMapOf<Int, Int>() }
-            val chipMargin = with(density) { 40.dp.roundToPx() }
-            LaunchedEffect(activeChip) {
-                val left = chipBounds[activeChip] ?: return@LaunchedEffect
-                chipsScroll.animateScrollTo((left - chipMargin).coerceAtLeast(0))
-            }
-            Row(
-                modifier = Modifier
-                    .offset { IntOffset(0, maxOf(barNaturalPx - settingsScroll.value, 0)) }
-                    .fillMaxWidth()
-                    .background(Nf.Bg)
-                    .horizontalScroll(chipsScroll)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                settingsChips.forEachIndexed { index, label ->
-                    SettingsChip(
-                        label = label,
-                        selected = index == activeChip,
-                        modifier = Modifier.onGloballyPositioned { chipBounds[index] = it.positionInParent().x.toInt() },
-                        onClick = {
-                            val top = sectionTops[index]
-                            if (top != null) {
-                                scope.launch { settingsScroll.animateScrollTo((top - barHeightPx - 12).coerceAtLeast(0)) }
-                            }
+                Spacer(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .onGloballyPositioned { chipBarTop = it.positionInParent().y.toInt() + pageTopPx - chipPaddingPx }
+                )
+                val tiles = listOf<@Composable (Modifier) -> Unit>(
+                    { m ->
+                        SettingsTile(
+                            title = "Нейросети",
+                            value = "Разблокировать ChatGPT и Gemini",
+                            icon = Icons.Default.AutoAwesome,
+                            modifier = m,
+                            newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.AI_108,
+                            onClick = { com.rupleide.netfix.core.help.AiUnlock.start(context) }
+                        )
+                    },
+                    { m ->
+                        SettingsTile(
+                            title = "Помощник",
+                            value = "Найдёт, что не так, и починит",
+                            icon = Icons.Default.Help,
+                            modifier = m,
+                            newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.HELP_108,
+                            onClick = { com.rupleide.netfix.data.helpOpenRequestGlobal = "" }
+                        )
+                    }
+                )
+                aggressiveFirmware?.let { firmware ->
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !tgProxyWakeLock && !isStableProxyHintDismissed,
+                        enter = androidx.compose.animation.EnterTransition.None,
+                        exit = if (animationsOn) {
+                            androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(280)) +
+                                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180))
+                        } else {
+                            androidx.compose.animation.ExitTransition.None
+                        },
+                        modifier = Modifier.nfEnter(2)
+                    ) {
+                            com.rupleide.netfix.ui.components.StableProxyHintCard(
+                                firmware = firmware,
+                                onEnable = {
+                                    BypassGuard.guarded {
+                                        tgProxyWakeLock = true
+                                        sharedPrefs.edit().putBoolean("tg_proxy_wakelock_enabled", true).apply()
+                                    }
+                                },
+                                onDismiss = {
+                                    isStableProxyHintDismissed = true
+                                    sharedPrefs.edit().putBoolean(com.rupleide.netfix.ui.components.STABLE_PROXY_HINT_DISMISSED_KEY, true).apply()
+                                }
+                            )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val mainShape = RoundedCornerShape(24.dp)
+                    Column(
+                        modifier = Modifier
+                            .nfEnter(2)
+                            .fillMaxWidth()
+                            .clip(mainShape)
+                            .nfCardGlow(reach = 280.dp)
+                            .border(1.dp, Nf.Line, mainShape)
+                            .padding(6.dp)
+                    ) {
+                        NfRow(
+                            title = "Режим работы",
+                            subtitle = when (bypassMode) {
+                                "telegram" -> "Открывает только Telegram"
+                                "youtube" -> "Открывает только YouTube и Discord"
+                                else -> "Открывает YouTube, Discord и Telegram"
+                            },
+                            icon = Icons.Default.Public,
+                            modifier = Modifier.focusRequester(focusRequester),
+                            onClick = { BypassGuard.guarded { showBypassModeDialog = true } },
+                            trailing = { SettingsChevron() }
+                        )
+                        NfDivider()
+                        if (bypassMode != "telegram" && com.rupleide.netfix.core.dpibypass.WarpBackup.supportedHere()) {
+                            com.rupleide.netfix.ui.components.CloudflareSwitchRow()
+                            NfDivider()
                         }
-                    )
+                        NfRow(
+                            title = "Обход приложений",
+                            newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.SITES_108,
+                            subtitle = when {
+                                appsMode == AppListMode.AllExceptSelected && outsideApps.isNotEmpty() -> "Все, кроме ${outsideApps.size}"
+                                !isSelectedAppsOnlyMode -> "Для всех приложений"
+                                actualSelectedCount > 0 -> "Выбрано $actualSelectedCount"
+                                else -> "Ничего не выбрано"
+                            },
+                            icon = Icons.Default.AppBlocking,
+                            onClick = { showAppsScreen = true },
+                            trailing = { SettingsChevron() }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        tiles.forEachIndexed { column, tile -> tile(Modifier.weight(1f).fillMaxHeight().nfEnter(3 + column)) }
+                    }
+                }
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.rupleide.netfix.ui.components.LocalNfScrollToHighlight provides true
+                ) {
+                    SettingsGroup.entries.forEach { group ->
+                        Column(
+                            modifier = Modifier.onGloballyPositioned { groupTops[group] = it.positionInParent().y.toInt() + pageTopPx },
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            if (stage >= group.stage) sectionsContent { it == group.section }
+                        }
+                    }
+                }
+                if (stage >= 3) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("NetFix $versionName", color = Nf.Muted, fontSize = 12.sp, lineHeight = 16.sp)
+                        Text("Настройки сохраняются сразу", color = Nf.Muted, fontSize = 12.sp, lineHeight = 16.sp)
+                    }
+                }
+            }
+            if (chipBarTop != Int.MAX_VALUE) {
+                val chipsScroll = rememberScrollState()
+                val chipLefts = remember { mutableStateMapOf<SettingsGroup, Int>() }
+                val chipMargin = with(density) { 40.dp.roundToPx() }
+                LaunchedEffect(activeGroup) {
+                    val left = activeGroup?.let { chipLefts[it] } ?: 0
+                    val target = (left - chipMargin).coerceAtLeast(0)
+                    if (animationsOn) chipsScroll.animateScrollTo(target) else chipsScroll.scrollTo(target)
+                }
+                Row(
+                    modifier = Modifier
+                        .offset { IntOffset(0, maxOf(chipBarTop - settingsScroll.value, 0)) }
+                        .nfEnter(1)
+                        .fillMaxWidth()
+                        .background(Nf.Bg)
+                        .horizontalScroll(chipsScroll)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SettingsGroup.entries.forEach { group ->
+                        SettingsChip(
+                            label = group.chip,
+                            selected = group == activeGroup,
+                            modifier = Modifier.onGloballyPositioned { chipLefts[group] = it.positionInParent().x.toInt() },
+                            onClick = { scope.launch { scrollToGroup(group) } }
+                        )
+                    }
                 }
             }
         }
@@ -1305,26 +1589,55 @@ fun SettingsTab(
 
         val appsScreenContent: @Composable () -> Unit = {
             AppBypassScreen(
-                selectedOnly = isSelectedAppsOnlyMode,
-                onSelectedOnlyChange = { checked ->
-                    if (rootMode && !checked) {
+                mode = appsMode,
+                exceptAvailable = com.rupleide.netfix.core.compat.CompatibilityManager.allExceptAppsEnabled(sharedPrefs),
+                sitesAvailable = com.rupleide.netfix.core.compat.CompatibilityManager.siteListEnabled(sharedPrefs),
+                onModeChange = { chosen ->
+                    if (chosen == appsMode) return@AppBypassScreen
+                    if (rootMode && chosen != AppListMode.SelectedAppsOnly) {
                         android.widget.Toast.makeText(context, "Root: выберите приложения для обхода", android.widget.Toast.LENGTH_LONG).show()
                         return@AppBypassScreen
                     }
-                    isSelectedAppsOnlyMode = checked
-                    sharedPrefs.setAppListMode(
-                        if (checked) com.rupleide.netfix.core.dpibypass.AppListMode.SelectedAppsOnly
-                        else com.rupleide.netfix.core.dpibypass.AppListMode.AllTraffic
-                    )
+                    appsMode = chosen
+                    sharedPrefs.setAppListMode(chosen)
                     if (ServiceManager.isConnected) {
                         ServiceManager.restart(context, Mode.VPN)
                     }
                 },
                 installedApps = installedApps,
+                systemApps = systemApps,
                 loaded = appsLoaded,
                 failed = appsFailed,
-                selectedApps = selectedApps,
+                selectedApps = if (appsMode == AppListMode.AllExceptSelected) outsideApps else selectedApps,
+                promotedApps = when {
+                    appsMode == AppListMode.AllExceptSelected -> com.rupleide.netfix.core.dpibypass.suggestedExcludedApps
+                    com.rupleide.netfix.core.compat.CompatibilityManager.moreBypassAppsEnabled(sharedPrefs) ->
+                        com.rupleide.netfix.core.dpibypass.optionalBypassApps
+                    else -> emptySet()
+                },
+                onExclude = { packages ->
+                    outsideApps = outsideApps + packages
+                    sharedPrefs.setExcludedApps(outsideApps)
+                },
+                tvLauncher = tvLauncherOffer,
+                onTvLauncherAnswer = { launcher, add ->
+                    com.rupleide.netfix.core.dpibypass.AppTvLauncher.rememberOffered(sharedPrefs)
+                    tvLauncherOffer = null
+                    if (add) {
+                        selectedApps = selectedApps + launcher
+                        sharedPrefs.edit().putStringSet("selected_apps", selectedApps.toMutableSet()).apply()
+                        if (ServiceManager.isConnected) ServiceManager.restart(context, Mode.VPN)
+                    }
+                },
+                onSitesChanged = {
+                    if (ServiceManager.isConnected) ServiceManager.restart(context, Mode.VPN)
+                },
                 onToggle = { pkg ->
+                    if (appsMode == AppListMode.AllExceptSelected) {
+                        outsideApps = if (pkg in outsideApps) outsideApps - pkg else outsideApps + pkg
+                        sharedPrefs.setExcludedApps(outsideApps)
+                        return@AppBypassScreen
+                    }
                     val newSet = selectedApps.toMutableSet()
                     val nowSelected = newSet.add(pkg)
                     if (!nowSelected) newSet.remove(pkg)
@@ -1443,163 +1756,103 @@ fun SettingsTab(
         )
     }
 
-    val youtubeClients = remember(showYoutubeClientSheet) { com.rupleide.netfix.core.YoutubeClient.installedClients(context) }
-    val chosenYoutubeClient = remember(showYoutubeClientSheet) {
-        com.rupleide.netfix.core.YoutubeClient.chosenPackage(context) ?: com.rupleide.netfix.core.YoutubeClient.OFFICIAL
-    }
-    var pickingOtherYoutubeClient by remember(showYoutubeClientSheet) { mutableStateOf(youtubeClientSheetOpensPicker) }
-    var otherYoutubeClientQuery by remember(showYoutubeClientSheet) { mutableStateOf("") }
-    var downloadingYoutubeClient by remember(showYoutubeClientSheet) { mutableStateOf(false) }
-    val otherYoutubeClients by androidx.compose.runtime.produceState<List<com.rupleide.netfix.core.YoutubeClientApp>?>(initialValue = null, pickingOtherYoutubeClient) {
-        value = if (!pickingOtherYoutubeClient) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            com.rupleide.netfix.core.YoutubeClient.otherLaunchableApps(context)
-        }
-    }
-    val chooseYoutubeClient: (String) -> Unit = { packageName ->
-        com.rupleide.netfix.core.YoutubeClient.choose(context, packageName)
-        if (youtubePlayerMode != "official") {
-            sharedPrefs.edit()
-                .putString("youtube_mode", "official")
-                .putBoolean("yt_check_done", true)
-                .putBoolean("yt_check_failed", false)
-                .putBoolean("yt_check_pending", false)
-                .apply()
-            youtubePlayerMode = "official"
-        }
-        if (com.rupleide.netfix.core.YoutubeClient.includeInBypass(context, packageName)) {
+    if (!tv) com.rupleide.netfix.ui.components.AiUnlockSheet(
+        onChanged = {
             selectedApps = sharedPrefs.selectedAppsWithDefaults()
-            com.rupleide.netfix.core.dpibypass.ServiceManager.restart(context.applicationContext, com.rupleide.netfix.data.Mode.VPN)
-        }
-        youtubeClientLabel = com.rupleide.netfix.core.YoutubeClient.buttonLabel(context)
-        showYoutubeClientSheet = false
-        youtubeClientSheetOpensPicker = false
-    }
-    com.rupleide.netfix.ui.components.NfBottomSheet(
+            compatibilityState.reload()
+        },
+        onOpenModes = { showBypassModeDialog = true },
+        onPhoneDns = { dnsInstructionPreset = it }
+    )
+
+    com.rupleide.netfix.ui.components.YoutubeClientSheet(
         visible = showYoutubeClientSheet,
+        opensPicker = youtubeClientSheetOpensPicker,
         onDismiss = {
-            if (downloadingYoutubeClient) {
-                downloadingYoutubeClient = false
-            } else if (pickingOtherYoutubeClient && !youtubeClientSheetOpensPicker) {
-                pickingOtherYoutubeClient = false
-            } else {
-                showYoutubeClientSheet = false
-                youtubeClientSheetOpensPicker = false
-            }
+            showYoutubeClientSheet = false
+            youtubeClientSheetOpensPicker = false
         },
-        icon = Icons.Default.Settings,
-        title = "Приложение YouTube",
-        subtitle = when {
-            downloadingYoutubeClient -> "Откроется страница загрузки. После установки выберите приложение здесь"
-            pickingOtherYoutubeClient -> "Выберите приложение. NetFix сам добавит его в список приложений"
-            else -> "Что открывать кнопкой YouTube на главном экране"
-        },
-        closeLabel = if (downloadingYoutubeClient || (pickingOtherYoutubeClient && !youtubeClientSheetOpensPicker)) "Назад" else "Закрыть",
-        scrollResetKey = pickingOtherYoutubeClient to downloadingYoutubeClient
+        onChosen = {
+            youtubePlayerMode = "official"
+            selectedApps = sharedPrefs.selectedAppsWithDefaults()
+            youtubeClientLabel = com.rupleide.netfix.core.YoutubeClient.buttonLabel(context)
+        }
+    )
+
+    com.rupleide.netfix.ui.components.NfBottomSheet(
+        visible = showAnimationsSheet,
+        onDismiss = { showAnimationsSheet = false },
+        icon = Icons.Default.Animation,
+        title = "Анимации",
+        subtitle = animationLevels[animationLevel].second,
+        closeLabel = "Закрыть"
     ) { entry ->
-        if (downloadingYoutubeClient) {
-            com.rupleide.netfix.core.YoutubeClient.downloads.forEachIndexed { index, download ->
-                NfRow(
-                    title = download.label,
-                    subtitle = download.note,
-                    iconPainter = painterResource(id = R.drawable.ic_youtube),
-                    modifier = entry(index),
-                    onClick = {
-                        try {
-                            context.startActivity(
-                                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(download.url))
-                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        } catch (_: Exception) {
-                            android.widget.Toast.makeText(context, "Не нашлось браузера", android.widget.Toast.LENGTH_SHORT).show()
-                        }
+        animationLevels.forEachIndexed { index, level ->
+            NfButton(
+                text = level.first,
+                style = if (index == animationLevel) NfButtonStyle.Tinted else NfButtonStyle.Secondary,
+                modifier = entry(index),
+                onClick = {
+                    performanceMode = index == 2
+                    performanceModeGlobal = index == 2
+                    val edit = sharedPrefs.edit().putBoolean("performance_mode", index == 2)
+                    if (index != 2) {
+                        liteAnimations = index == 1
+                        edit.putBoolean(com.rupleide.netfix.ui.main.LITE_ANIMATIONS_KEY, index == 1)
                     }
-                )
-            }
-        } else if (pickingOtherYoutubeClient) {
-            com.rupleide.netfix.ui.components.NfInputField(
-                value = otherYoutubeClientQuery,
-                onValueChange = { otherYoutubeClientQuery = it.take(40) },
-                placeholder = "Найти приложение",
-                modifier = entry(0)
-            )
-            val loaded = otherYoutubeClients
-            if (loaded == null) {
-                com.rupleide.netfix.ui.components.NfProgress(fraction = 0f, indeterminate = true)
-            } else {
-                val needle = otherYoutubeClientQuery.trim().lowercase()
-                val shown = loaded.filter { needle.isEmpty() || needle in it.label.lowercase() }
-                if (shown.isEmpty()) {
-                    Text(
-                        text = "Ничего не нашлось",
-                        color = Nf.TextSub,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = entry(1)
-                    )
+                    edit.apply()
+                    showAnimationsSheet = false
                 }
-                shown.forEachIndexed { index, app ->
-                    NfButton(
-                        text = app.label,
-                        style = if (app.packageName == chosenYoutubeClient) NfButtonStyle.Tinted else NfButtonStyle.Secondary,
-                        modifier = entry(index + 2),
-                        onClick = { chooseYoutubeClient(app.packageName) }
-                    )
-                }
-            }
-        } else {
-            val options = if (youtubeClients.any { it.packageName == com.rupleide.netfix.core.YoutubeClient.OFFICIAL }) {
-                youtubeClients
-            } else {
-                listOf(com.rupleide.netfix.core.YoutubeClientApp(com.rupleide.netfix.core.YoutubeClient.OFFICIAL, "YouTube")) + youtubeClients
-            }
-            if (options.size == 1) {
-                Text(
-                    text = "Других приложений YouTube не найдено. Если ваше приложение не в списке, нажмите «Другое приложение»",
-                    color = Nf.TextSub,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = entry(0)
-                )
-            }
-            options.forEachIndexed { index, client ->
-                NfButton(
-                    text = client.label,
-                    style = if (client.packageName == chosenYoutubeClient) NfButtonStyle.Tinted else NfButtonStyle.Secondary,
-                    modifier = entry(index + 1),
-                    onClick = { chooseYoutubeClient(client.packageName) }
-                )
-            }
-            NfButton(
-                text = "Другое приложение…",
-                style = NfButtonStyle.Secondary,
-                modifier = entry(options.size + 1),
-                onClick = { pickingOtherYoutubeClient = true }
-            )
-            NfButton(
-                text = "Скачать другое приложение…",
-                style = NfButtonStyle.Secondary,
-                modifier = entry(options.size + 2),
-                onClick = { downloadingYoutubeClient = true }
             )
         }
     }
 
+    val makeDiagnostics: (Boolean) -> Unit = { share ->
+        showDiagnosticsSheet = false
+        val appContext = context.applicationContext
+        android.widget.Toast.makeText(appContext, "Проверяю видео YouTube, это займёт до 20 секунд", android.widget.Toast.LENGTH_LONG).show()
+        Thread {
+            val message = if (share) {
+                com.rupleide.netfix.core.debug.DiagnosticReport.shareOrSave(appContext)
+            } else {
+                com.rupleide.netfix.core.debug.DiagnosticReport.save(appContext)
+            }
+            if (message != null) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+    com.rupleide.netfix.ui.components.NfBottomSheet(
+        visible = showDiagnosticsSheet,
+        onDismiss = { showDiagnosticsSheet = false },
+        icon = Icons.Default.Share,
+        title = "Диагностика",
+        subtitle = "Файл для поддержки. Адреса и ключи скрыты",
+        closeLabel = "Закрыть"
+    ) { entry ->
+        NfButton("Отправить", style = NfButtonStyle.Secondary, modifier = entry(0), onClick = { makeDiagnostics(true) })
+        NfButton("Сохранить в «Загрузки»", style = NfButtonStyle.Secondary, modifier = entry(1), onClick = { makeDiagnostics(false) })
+    }
+
+    com.rupleide.netfix.ui.components.VideoServersSheet(visible = showVideoServers, onDismiss = { showVideoServers = false })
     NetFixLogsSheet(
         visible = showDebugMenuDialog,
         onDismissRequest = { showDebugMenuDialog = false },
         icon = R.drawable.ic_info,
         title = "Логи отладки",
-        subtitle = "История последних действий приложения (хранится временно в оперативной памяти):",
+        subtitle = "Что происходило с последнего запуска. Прошлые запуски и сбои есть в «Диагностике для поддержки».",
         systemInfo = systemInfo,
         logsList = logsList,
         onCopy = {
-            val text = systemInfo + "\n" + logsList.joinToString("\n")
+            val text = com.rupleide.netfix.core.debug.DiagnosticMasker.mask(systemInfo + "\n" + logsList.joinToString("\n"))
             val clip = android.content.ClipData.newPlainText("NetFix Logs", text)
             clipboardManager.setPrimaryClip(clip)
             android.widget.Toast.makeText(context, "Логи скопированы", android.widget.Toast.LENGTH_SHORT).show()
         },
         onClear = {
-            com.rupleide.netfix.core.debug.AppDebugManager.clear()
+            com.rupleide.netfix.core.debug.AppDebugManager.clear(context)
             showDebugMenuDialog = false
             android.widget.Toast.makeText(context, "Логи очищены", android.widget.Toast.LENGTH_SHORT).show()
         }
@@ -1650,15 +1903,34 @@ fun SettingsTab(
         }
     )
 
-    val dnsInstructionHostname = dnsInstructionPreset?.let { dnsHostnameFor(it) }
+    val dnsInstructionHostname = dnsInstructionPreset?.let {
+        dnsHostnameFor(it) ?: com.rupleide.netfix.core.dnscheck.TunnelDnsCatalog.preset(it)?.address
+    }
     com.rupleide.netfix.ui.components.NfBottomSheet(
         visible = dnsInstructionPreset != null,
-        onDismiss = { dnsInstructionPreset = null },
+        onDismiss = {
+            dnsInstructionPreset = null
+            com.rupleide.netfix.core.help.AiUnlock.forgetPhoneDns()
+        },
         icon = Icons.Default.Dns,
         title = if (dnsInstructionHostname != null) "Как включить DNS" else "Как отключить DNS",
         subtitle = dnsInstructionPreset?.substringBefore(" (")?.trim().orEmpty(),
         closeLabel = "Позже",
-        maxHeightFraction = 0.9f
+        maxHeightFraction = 0.9f,
+        footer = { entry ->
+            Spacer(modifier = Modifier.height(12.dp))
+            NfButton(
+                text = "Открыть настройки",
+                style = NfButtonStyle.Secondary,
+                modifier = entry(2),
+                onClick = {
+                    dnsInstructionHostname?.let { copyDnsHostname(context, it) }
+                    dnsInstructionPreset = null
+                    com.rupleide.netfix.core.help.AiUnlock.phoneSettingsOpened()
+                    com.rupleide.netfix.core.PrivateDnsSettings.open(context)
+                }
+            )
+        }
     ) { entry ->
         if (dnsInstructionHostname != null) {
             Row(
@@ -1696,7 +1968,7 @@ fun SettingsTab(
             listOf(
                 "Нажмите «Открыть настройки», адрес скопируется сам.",
                 "Найдите пункт «Частный DNS» (на некоторых телефонах «Приватный DNS»).",
-                "Выберите «Имя хоста поставщика частного DNS».",
+                "Выберите «Имя хоста поставщика частного DNS» или «Заданный DNS-сервер».",
                 "Вставьте адрес выше и нажмите «Сохранить»."
             )
         } else {
@@ -1750,6 +2022,15 @@ fun SettingsTab(
                     lineHeight = 17.sp
                 )
             }
+            if (dnsInstructionHostname != null) {
+                Text(
+                    text = "Через этот DNS пойдут все приложения, даже банки. Если пропадёт интернет, выберите там же «Отключено».",
+                    color = Nf.Yellow,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+            }
             Text(
                 text = "Если откроются общие настройки сети: Настройки, Сеть и интернет, Дополнительно, Частный DNS.",
                 color = Nf.TextOff,
@@ -1758,88 +2039,35 @@ fun SettingsTab(
                 lineHeight = 17.sp
             )
         }
-        NfButton(
-            text = "Открыть настройки",
-            style = NfButtonStyle.Secondary,
-            modifier = entry(2),
-            onClick = {
-                dnsInstructionHostname?.let { copyDnsHostname(context, it) }
-                dnsInstructionPreset = null
-                com.rupleide.netfix.core.PrivateDnsSettings.open(context)
-            }
-        )
     }
 
     com.rupleide.netfix.ui.components.CompatibilitySettingsSheets(compatibilityState)
 
-        NetFixActionSheet(
+    BypassModeSheet(
         visible = showBypassModeDialog,
-        onDismissRequest = { showBypassModeDialog = false },
-        icon = R.drawable.ic_bolt,
-        title = "Режим работы",
-        subtitle = "Выберите, какие именно сервисы должен обходить NetFix.",
-        options = listOf(
-            NetFixSheetOption(
-                label = "Telegram и YouTube",
-                selected = bypassMode == "both",
-                onClick = {
-                    bypassMode = "both"
-                    val edit = sharedPrefs.edit()
-                    edit.putBoolean("wants_youtube_bypass", true)
-                    edit.putBoolean("telegram_proxy_enabled_by_user", true)
-                    edit.putBoolean("ui_show_youtube", true)
-                    edit.putBoolean("ui_show_telegram", true)
-                    edit.putBoolean("service_enabled", false).apply()
-                    ServiceManager.stop(context)
-                    val stopIntent = android.content.Intent(context, com.rupleide.netfix.core.tgproxy.TgProxyService::class.java).apply {
-                        action = com.rupleide.netfix.data.STOP_ACTION
-                    }
-                    context.startService(stopIntent)
-                    TgProxyController.stop()
-                    showBypassModeDialog = false
-                }
-            ),
-            NetFixSheetOption(
-                label = "Только Telegram",
-                selected = bypassMode == "telegram",
-                onClick = {
-                    bypassMode = "telegram"
-                    val edit = sharedPrefs.edit()
-                    edit.putBoolean("wants_youtube_bypass", false)
-                    edit.putBoolean("telegram_proxy_enabled_by_user", true)
-                    edit.putBoolean("ui_show_youtube", false)
-                    edit.putBoolean("ui_show_telegram", true)
-                    edit.putBoolean("service_enabled", false).apply()
-                    ServiceManager.stop(context)
-                    val stopIntent = android.content.Intent(context, com.rupleide.netfix.core.tgproxy.TgProxyService::class.java).apply {
-                        action = com.rupleide.netfix.data.STOP_ACTION
-                    }
-                    context.startService(stopIntent)
-                    TgProxyController.stop()
-                    showBypassModeDialog = false
-                }
-            ),
-            NetFixSheetOption(
-                label = "Только YouTube",
-                selected = bypassMode == "youtube",
-                onClick = {
-                    bypassMode = "youtube"
-                    val edit = sharedPrefs.edit()
-                    edit.putBoolean("wants_youtube_bypass", true)
-                    edit.putBoolean("telegram_proxy_enabled_by_user", false)
-                    edit.putBoolean("ui_show_youtube", true)
-                    edit.putBoolean("ui_show_telegram", false)
-                    edit.putBoolean("service_enabled", false).apply()
-                    ServiceManager.stop(context)
-                    val stopIntent = android.content.Intent(context, com.rupleide.netfix.core.tgproxy.TgProxyService::class.java).apply {
-                        action = com.rupleide.netfix.data.STOP_ACTION
-                    }
-                    context.startService(stopIntent)
-                    TgProxyController.stop()
-                    showBypassModeDialog = false
-                }
-            )
-        )
+        current = bypassMode,
+        onDismiss = { showBypassModeDialog = false },
+        onPick = { mode ->
+            showBypassModeDialog = false
+            if (mode != bypassMode) {
+                bypassMode = mode
+                val youtube = mode != "telegram"
+                val telegram = mode != "youtube"
+                sharedPrefs.edit()
+                    .putBoolean("wants_youtube_bypass", youtube)
+                    .putBoolean("telegram_proxy_enabled_by_user", telegram)
+                    .putBoolean("ui_show_youtube", youtube)
+                    .putBoolean("ui_show_telegram", telegram)
+                    .putBoolean("service_enabled", false)
+                    .apply()
+                ServiceManager.stop(context)
+                context.startService(
+                    android.content.Intent(context, com.rupleide.netfix.core.tgproxy.TgProxyService::class.java)
+                        .setAction(com.rupleide.netfix.data.STOP_ACTION)
+                )
+                TgProxyController.stop()
+            }
+        }
     )
 
     NetFixResetSheet(
@@ -1848,7 +2076,7 @@ fun SettingsTab(
         actions = listOf(
             ResetAction(
                 label = "Сбросить всё",
-                subtitle = "Полный сброс настроек с перезапуском"
+                subtitle = "Настройки, способы и результаты проверок"
             ) {
                 com.rupleide.netfix.core.AppReset.resetEverything(context)
             },
@@ -1857,6 +2085,12 @@ fun SettingsTab(
                 subtitle = "Настройки удаляются, результаты тестов сохраняются"
             ) {
                 com.rupleide.netfix.core.AppReset.resetSettingsKeepingResults(context, "из настроек")
+            },
+            ResetAction(
+                label = "Показать приветствие заново",
+                subtitle = "Настройки останутся, NetFix перезапустится"
+            ) {
+                performOnboardingReset()
             }
         )
     )
@@ -1875,9 +2109,9 @@ fun SettingsTab(
         onDismissRequest = { showUnloadDialog = false },
         selectedKey = unloadCurrentMode,
         options = listOf(
-            UnloadOption(key = "both", label = "Telegram и YouTube", subtitle = "Обход для мессенджера и стриминга"),
-            UnloadOption(key = "telegram", label = "Только Telegram", subtitle = "Только MTProto-прокси, без VPN"),
-            UnloadOption(key = "youtube", label = "Только YouTube", subtitle = "Только VPN-тоннель, без прокси")
+            UnloadOption(key = "both", label = "Telegram и YouTube", subtitle = "Откроет всё сразу, вместе с Discord"),
+            UnloadOption(key = "telegram", label = "Только Telegram", subtitle = "Без VPN, работает один прокси"),
+            UnloadOption(key = "youtube", label = "Только YouTube", subtitle = "Вместе с Discord, без прокси Telegram")
         ),
         onOptionSelected = { key ->
             showUnloadDialog = false

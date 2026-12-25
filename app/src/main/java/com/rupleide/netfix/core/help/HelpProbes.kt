@@ -21,7 +21,7 @@ import com.rupleide.netfix.core.dpibypass.appListMode
 import com.rupleide.netfix.core.dpibypass.currentNetworkKind
 import com.rupleide.netfix.core.dpibypass.getPreferences
 import com.rupleide.netfix.core.dpibypass.getProxyIpAndPort
-import com.rupleide.netfix.core.dpibypass.selectedAppsWithDefaults
+import com.rupleide.netfix.core.dpibypass.goesThroughNetFix
 import com.rupleide.netfix.core.tgproxy.NativeProxy
 import com.rupleide.netfix.core.tgproxy.TgProxyController
 import com.rupleide.netfix.core.tgproxy.TgProxyStatsSample
@@ -65,6 +65,16 @@ object HelpProbes {
         } catch (_: Exception) {
             packageName
         }
+
+    fun targetLabel(context: Context, packageName: String): String =
+        if (packageName == CompatibilityManager.GEMINI_PACKAGE && !isInstalled(context, packageName)) "Gemini" else appLabel(context, packageName)
+
+    fun operatorName(context: Context): String? = try {
+        (context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager)
+            ?.networkOperatorName?.trim()?.takeIf { it.isNotEmpty() }
+    } catch (_: Exception) {
+        null
+    }
 
     fun defaultBrowser(context: Context): String? {
         val resolved = context.packageManager.resolveActivity(
@@ -115,6 +125,11 @@ object HelpProbes {
             listOf(packageName)
         }
 
+    fun carriedByNetFix(context: Context, packageName: String): Boolean {
+        val prefs = context.getPreferences()
+        return packagesThatCarry(context, packageName).all { prefs.goesThroughNetFix(it) }
+    }
+
     fun carriedByNetFix(context: Context, packageName: String, selected: Set<String>): Boolean {
         val viaVpn = CompatibilityManager.vpnAppsFor(context.getPreferences(), selected)
         return packagesThatCarry(context, packageName).all { it in viaVpn }
@@ -131,8 +146,8 @@ object HelpProbes {
         com.rupleide.netfix.core.YoutubeClient.chosenPackage(context)?.let { return it }
         if (isInstalled(context, HelpPlanner.YOUTUBE_PACKAGE)) return HelpPlanner.YOUTUBE_PACKAGE
         val installed = youtubeClients.filter { isInstalled(context, it) }
-        val selected = context.getPreferences().selectedAppsWithDefaults()
-        return installed.firstOrNull { it in selected } ?: installed.firstOrNull()
+        val prefs = context.getPreferences()
+        return installed.firstOrNull { prefs.goesThroughNetFix(it) } ?: installed.firstOrNull()
     }
 
     fun currentStrategy(context: Context): String? {
@@ -233,21 +248,24 @@ object HelpProbes {
     private const val RECHECK_DELAY_MS = 1_500L
 
     private suspend fun recheckFailed(
-        first: Map<String, HostVerdict>,
-        check: suspend (List<String>) -> Map<String, HostVerdict>
-    ): Map<String, HostVerdict> {
-        val failed = first.filterValues { it == HostVerdict.Blocked }.keys.toList()
+        first: Map<String, HostCheck>,
+        check: suspend (List<String>) -> Map<String, HostCheck>
+    ): Map<String, HostCheck> {
+        val failed = first.filterValues { it.verdict == HostVerdict.Blocked }.keys.toList()
         if (failed.isEmpty()) return first
         delay(RECHECK_DELAY_MS)
-        return first + check(failed).filterValues { it == HostVerdict.Ok }
+        return first + check(failed).filterValues { it.isOk }
     }
 
-    suspend fun checkHostsViaNetFix(context: Context, hosts: List<String>): Map<String, HostVerdict> {
+    suspend fun checkHostsViaNetFix(context: Context, hosts: List<String>): Map<String, HostVerdict> =
+        inspectHostsViaNetFix(context, hosts).mapValues { it.value.verdict }
+
+    suspend fun inspectHostsViaNetFix(context: Context, hosts: List<String>): Map<String, HostCheck> {
         val app = context.applicationContext
         val dns = tunnelDnsServer(app)
         return onCurrentPath(app, emptyMap()) { port ->
             coroutineScope {
-                hosts.map { host -> async(Dispatchers.IO) { host to HelpHostCheck.check(host, dns, port) } }.awaitAll().toMap()
+                hosts.map { host -> async(Dispatchers.IO) { host to HelpHostCheck.inspect(host, dns, port) } }.awaitAll().toMap()
             }
         }
     }
@@ -267,9 +285,12 @@ object HelpProbes {
         )
     }
 
-    suspend fun checkHostsDirect(hosts: List<String>): Map<String, HostVerdict> = withContext(Dispatchers.IO) {
+    suspend fun checkHostsDirect(hosts: List<String>): Map<String, HostVerdict> =
+        inspectHostsDirect(hosts).mapValues { it.value.verdict }
+
+    suspend fun inspectHostsDirect(hosts: List<String>): Map<String, HostCheck> = withContext(Dispatchers.IO) {
         coroutineScope {
-            hosts.map { host -> async(Dispatchers.IO) { host to HelpHostCheck.check(host, null, null) } }.awaitAll().toMap()
+            hosts.map { host -> async(Dispatchers.IO) { host to HelpHostCheck.inspect(host, null, null) } }.awaitAll().toMap()
         }
     }
 
@@ -360,15 +381,16 @@ object HelpProbes {
         CompatibilityManager.behaviorChoices.filter { VersionOrder.compare(it, current) < 0 }.maxWithOrNull(VersionOrder)
             ?: CompatibilityManager.behaviorChoices.filter { VersionOrder.compare(it, CompatibilityManager.latestVersion) < 0 }.maxWithOrNull(VersionOrder)
 
-    suspend fun collect(context: Context, symptom: HelpSymptom, pickedPackage: String?): HelpFacts = withContext(Dispatchers.IO) {
+    suspend fun collect(context: Context, symptom: HelpSymptom, pickedPackage: String?, detail: HelpDetail? = null): HelpFacts = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         val prefs = app.getPreferences()
-        val selected = prefs.selectedAppsWithDefaults()
+        val youtubeSites = HelpSites.youtubeLeftOut(prefs)
         val mode = prefs.appListMode()
         val kind = app.currentNetworkKind()
         val smartTube = smartTubePackages.firstOrNull { isInstalled(app, it) }
-        val target = pickedPackage
+        val target = pickedPackage?.let { HelpAppHosts.targetFor(symptom, it) }
             ?: if (symptom == HelpSymptom.Tv) smartTube
+            else if (symptom == HelpSymptom.TelegramApps) HelpReport.installedTelegram(app)
             else if (HelpPlanner.appForSymptom(symptom) == HelpPlanner.YOUTUBE_PACKAGE) preferredYoutube(app)
             else HelpPlanner.appForSymptom(symptom)?.takeIf { isInstalled(app, it) }
         val browser = if (symptom == HelpSymptom.YoutubeBrowser) defaultBrowser(app) else null
@@ -382,19 +404,19 @@ object HelpProbes {
         coroutineScope {
             val internet = async { internetDirect() }
             val probe = async {
-                if (symptom in HelpPlanner.probesStrategy && strategy != null && !busy) probeCurrent(app) else null
+                if (symptom in HelpPlanner.probesStrategy && strategy != null && !busy && youtubeSites == null) probeCurrent(app) else null
             }
-            val hosts = target?.let { HelpPlanner.knownAppHosts[it] }.orEmpty()
+            val hosts = HelpAppHosts.groupsFor(symptom, target, detail)?.all.orEmpty()
             val viaBypass = async {
-                if (hosts.isNotEmpty() && symptom != HelpSymptom.Discord) checkHostsViaNetFix(app, hosts) else emptyMap()
+                if (hosts.isNotEmpty() && symptom != HelpSymptom.Discord) inspectHostsViaNetFix(app, hosts) else emptyMap()
             }
             val direct = async {
-                if (hosts.isNotEmpty() && symptom != HelpSymptom.Discord) checkHostsDirect(hosts) else emptyMap()
+                if (hosts.isNotEmpty() && symptom != HelpSymptom.Discord) inspectHostsDirect(hosts) else emptyMap()
             }
             val discordBest = async { if (symptom == HelpSymptom.Discord) bestDiscordStrategy(app, liveProbe = false) else null }
             val tgFlow = async { if (tgSymptom) tgTrafficFlowing() else null }
             val dnsSpoofed = async { if (symptom in HelpPlanner.spoofSensitive) networkDnsSpoofed() else false }
-            val viaVerdicts = recheckFailed(viaBypass.await()) { failed -> checkHostsViaNetFix(app, failed) }
+            val viaVerdicts = recheckFailed(viaBypass.await()) { failed -> inspectHostsViaNetFix(app, failed) }
             val directVerdicts = direct.await()
             val discord = discordBest.await()
 
@@ -424,21 +446,21 @@ object HelpProbes {
                 fasterStrategy = fasterStrategy(app),
                 currentProbe = probe.await(),
                 appListMode = mode,
-                youtubeInBypass = preferredYoutube(app)?.let { it in selected } ?: true,
+                youtubeInBypass = preferredYoutube(app)?.let { prefs.goesThroughNetFix(it) } ?: true,
                 targetPackage = target,
-                targetLabel = target?.let { appLabel(app, it) },
-                targetInBypass = target != null && carriedByNetFix(app, target, selected),
-                targetHostsViaBypass = viaVerdicts.mapValues { it.value == HostVerdict.Ok },
-                targetHostsDirect = directVerdicts.mapValues { it.value == HostVerdict.Ok },
-                targetRegionBlocked = (viaVerdicts.values + directVerdicts.values).any { it == HostVerdict.RegionBlocked },
+                targetLabel = target?.let { targetLabel(app, it) },
+                targetInBypass = target != null && carriedByNetFix(app, target),
+                targetHostsViaBypass = viaVerdicts.mapValues { it.value.isOk },
+                targetHostsDirect = directVerdicts.mapValues { it.value.isOk },
+                targetRegionBlocked = (viaVerdicts.values + directVerdicts.values).any { it.verdict == HostVerdict.RegionBlocked },
                 systemDnsWorks = runCatching { java.net.InetAddress.getByName("www.youtube.com"); true }.getOrDefault(false),
                 discordBestStrategy = discord?.first,
                 discordBestLabel = discord?.second,
                 discordCurrentLabel = discord?.third,
                 browserPackage = browser,
-                browserInBypass = browser != null && browser in selected,
+                browserInBypass = browser != null && prefs.goesThroughNetFix(browser),
                 smartTubeInstalled = smartTube != null,
-                smartTubeInBypass = smartTube != null && smartTube in selected,
+                smartTubeInBypass = smartTube != null && prefs.goesThroughNetFix(smartTube),
                 oldAndroid = Build.VERSION.SDK_INT <= Build.VERSION_CODES.P,
                 tunnelDns = CompatibilityManager.tunnelDnsMode(prefs),
                 tunnelDnsName = CompatibilityManager.customTunnelDnsName(prefs).takeIf { CompatibilityManager.tunnelDnsMode(prefs) == TunnelDnsMode.Custom },
@@ -453,6 +475,8 @@ object HelpProbes {
                 batteryRestricted = !VendorAutoStartHelper.isBatteryOptimizationIgnored(app),
                 networkAssistantRisk = shouldShowNetworkAssistantHint(Build.MANUFACTURER, app.activeConnection(), false),
                 dpiPortBusy = !bypassRunning && !ProxyPortResolver.isPortFree("127.0.0.1", ProxyPortResolver.DEFAULT_PROXY_PORT),
+                dpiPortHeldByNetFix = com.rupleide.netfix.core.dpibypass.ByeDpiProxy.currentHolder() != null ||
+                    (TgProxyController.isRunning && TgProxyController.getPort(app) == ProxyPortResolver.DEFAULT_PROXY_PORT),
                 betaExpired = com.rupleide.netfix.core.beta.BetaExpiry.isExpiredNow(app),
                 secureDnsOn = CompatibilityManager.secureDnsEnabled(prefs),
                 tgCfEnabled = TgProxyController.isCfEnabled(app),
@@ -465,11 +489,21 @@ object HelpProbes {
                 tgCfPlainOn = CompatibilityManager.tgProxyCfPlainEnabled(prefs),
                 tgBatterySaverOn = CompatibilityManager.batterySaverEnabled(prefs),
                 noDpiTubeInstalled = com.rupleide.netfix.core.YoutubeClient.noDpiTubeInstalled(app),
+                closesAppsItself = HelpPlanner.closesAppsItself(Build.MANUFACTURER, isTv(app)),
                 freezesWithoutNetwork = HelpPlanner.freezesWithoutNetwork(Build.MANUFACTURER, isTv(app)) &&
                     !ServiceManager.rootMode(app) && CompatibilityManager.reconnectButtonEnabled(prefs),
+                cloudflareOffer = com.rupleide.netfix.core.dpibypass.WarpBackup.canOffer(app),
+                cloudflareOn = com.rupleide.netfix.core.dpibypass.WarpBackup.enabled,
+                cloudflareSilent = com.rupleide.netfix.core.dpibypass.WarpBackup.state == com.rupleide.netfix.core.dpibypass.WarpState.Silent,
                 videoNoQuicOffer = !ServiceManager.rootMode(app) &&
                     com.rupleide.netfix.core.dpibypass.VideoNoQuic.available(prefs) &&
-                    !com.rupleide.netfix.core.dpibypass.VideoNoQuic.userOn(prefs)
+                    !com.rupleide.netfix.core.dpibypass.VideoNoQuic.userOn(prefs),
+                detail = detail,
+                browserLabel = browser?.let { appLabel(app, it) },
+                proxyPort = liveProxyPort(app),
+                targetFailuresViaBypass = viaVerdicts.filterValues { !it.isOk },
+                targetFailuresDirect = directVerdicts.filterValues { !it.isOk },
+                youtubeSites = youtubeSites
             )
         }
     }

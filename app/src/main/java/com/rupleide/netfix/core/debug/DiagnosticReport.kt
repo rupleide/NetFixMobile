@@ -7,6 +7,8 @@ import androidx.core.content.FileProvider
 import com.rupleide.netfix.BuildConfig
 import com.rupleide.netfix.core.compat.CompatFeature
 import com.rupleide.netfix.core.compat.CompatibilityManager
+import com.rupleide.netfix.core.dpibypass.BypassStopLog
+import com.rupleide.netfix.core.dpibypass.ByeDpiProxy
 import com.rupleide.netfix.core.dpibypass.ByeDpiVpnService
 import com.rupleide.netfix.core.dpibypass.NetworkKind
 import com.rupleide.netfix.core.dpibypass.ProxyPortResolver
@@ -22,8 +24,12 @@ import java.net.Proxy
 
 object DiagnosticReport {
     const val FILE_NAME = "NetFix_Diagnostic_Report.txt"
-    private const val MAX_ERROR_LINES = 100
-    private const val MAX_JOURNAL_LINES = 8_000
+    private const val MAX_FREQUENT_ERRORS = 15
+    private const val MAX_JOURNAL_LINES = 1_500
+    private const val MAX_PREVIOUS_LINES = 800
+    private const val PREVIOUS_LINES_TO_READ = 20_000
+    private const val EXACT_LINES = 150
+    private const val MAX_EXITS = 5
     private const val MAX_SCAN_ROWS = 5
     private const val PORT_PROBE_TIMEOUT_MS = 300
     private val extraPorts = listOf(1082)
@@ -35,6 +41,7 @@ object DiagnosticReport {
     fun build(context: Context, helpSection: String? = null, probeVideo: Boolean = false): String {
         val prefs = context.getPreferences()
         val sb = StringBuilder()
+        val compactor = ReportCompactor()
         sb.append("=== NetFix Mobile: диагностический отчёт ===\n")
         sb.append("Версия: ${BuildConfig.VERSION_NAME} (код ${BuildConfig.VERSION_CODE})\n\n")
 
@@ -57,6 +64,14 @@ object DiagnosticReport {
             val listening = TgProxyController.isPortOpen(TgProxyController.DEFAULT_BIND_IP, port, PORT_PROBE_TIMEOUT_MS)
             sb.append("Порт $port: ${if (listening) "слушает" else "свободен"}\n")
         }
+        sb.append("Ядро обхода занято: ${ByeDpiProxy.currentHolder() ?: "нет"}\n")
+        ByeDpiProxy.lastArgs?.let { sb.append("Последняя команда ядра: ${it.joinToString(" ")}\n") }
+        if (com.rupleide.netfix.core.dpibypass.PlainStrategy.active(prefs)) sb.append("Только мой способ: включён\n")
+        sb.append("QUIC в этой сети: ${com.rupleide.netfix.core.dpibypass.QuicChoice.current(context)?.text ?: "не проверялся"}\n")
+        com.rupleide.netfix.core.dpibypass.VideoGroupPick.current(context)?.let { sb.append("Приём для видео: $it\n") }
+        val stops = BypassStopLog.entries(context)
+        sb.append("Последние остановки обхода: ${if (stops.isEmpty()) "нет записей" else ""}\n")
+        stops.forEach { sb.append("  $it\n") }
         sb.append("TG-ядро: ")
         if (TgProxyController.isRunning) {
             sb.append(runCatching { NativeProxy.getStats() }.getOrNull() ?: "статистика недоступна")
@@ -73,18 +88,54 @@ object DiagnosticReport {
         sb.append("\n--- Совместимость ---\n")
         sb.append("Сеть как в: v${CompatibilityManager.behaviorVersion(prefs)}${if (CompatibilityManager.isCustomized(prefs)) " (тонкая настройка)" else ""}\n")
         sb.append("DNS в туннеле: ${CompatibilityManager.tunnelDnsMode(prefs).storageValue}\n")
-        CompatFeature.entries.forEach {
-            sb.append("${it.name} (с v${it.sinceVersion}): ${if (CompatibilityManager.featureEnabled(prefs, it)) "вкл" else "выкл"}\n")
-        }
+        val switchedOff = CompatFeature.entries.filterNot { CompatibilityManager.featureEnabled(prefs, it) }
+        sb.append("Включено функций: ${CompatFeature.entries.size - switchedOff.size} из ${CompatFeature.entries.size}\n")
+        if (switchedOff.isNotEmpty()) sb.append("Выключены: ${switchedOff.joinToString { "${it.name} (с v${it.sinceVersion})" }}\n")
+
+        com.rupleide.netfix.core.dpibypass.BreakThrough.report(context)?.let { sb.append("\n--- Пробить YouTube ---\n$it\n") }
+
+        com.rupleide.netfix.core.dpibypass.WarpBackup.reportText(context)?.let { sb.append("\n--- YouTube через Cloudflare ---\n$it\n") }
+
+        com.rupleide.netfix.core.dpibypass.VideoReach.lastText?.let { sb.append("\n--- Серверы видео без NetFix ---\n$it\n") }
 
         sb.append("\n--- Последний скан ---\n")
-        appendScan(sb)
+        appendScan(sb, compactor)
 
-        sb.append("\n--- Последние ошибки в логе ---\n")
-        appendErrors(sb)
+        YoutubeTrace.summary().takeIf { it.isNotEmpty() }?.let { sb.append("\n--- Соединения YouTube в этом запуске ---\n$it\n") }
 
-        sb.append("\n--- Журнал целиком (последние $MAX_JOURNAL_LINES строк) ---\n")
-        appendJournal(sb)
+        sb.append("\n--- Частые ошибки этого запуска ---\n")
+        appendErrors(sb, compactor)
+
+        sb.append("\n--- Как закрывался NetFix ---\n")
+        ExitReasons.recent(context, MAX_EXITS).let { exits -> sb.append(if (exits.isEmpty()) "Нет данных\n" else exits.joinToString("\n", postfix = "\n")) }
+        CrashLog.read(context).takeIf { it.isNotBlank() }?.let { sb.append("\n--- Сбои приложения ---\n$it") }
+        ExitReasons.lastHang(context)?.let { sb.append("\n--- Последнее зависание ---\n$it\n") }
+
+        val previous = compactor.compact(Journal.previousRuns(context, PREVIOUS_LINES_TO_READ))
+        val current = if (AppDebugManager.isLoggingEnabled()) AppDebugManager.getLogs().reversed() else emptyList()
+        val short = compactor.compact(current.dropLast(EXACT_LINES))
+        val exact = current.takeLast(EXACT_LINES).map(compactor::shorten)
+
+        val journal = StringBuilder()
+        if (previous.isNotEmpty()) {
+            journal.append("\n--- Прошлые запуски, повторы сжаты ---\n")
+            appendTail(journal, previous, MAX_PREVIOUS_LINES)
+        }
+        if (short.isNotEmpty()) {
+            journal.append("\n--- Этот запуск, повторы сжаты ---\n")
+            appendTail(journal, short, MAX_JOURNAL_LINES)
+        }
+        journal.append("\n--- Последние записи без сжатия ---\n")
+        when {
+            !AppDebugManager.isLoggingEnabled() -> journal.append("Запись логов выключена\n")
+            current.isEmpty() -> journal.append("Журнал пуст\n")
+            else -> exact.forEach { journal.append(it).append('\n') }
+        }
+        compactor.commandList(sb.toString() + journal).takeIf { it.isNotEmpty() }?.let { list ->
+            sb.append("\n--- Способы, в журнале они под номерами ---\n")
+            list.forEach { sb.append(it).append('\n') }
+        }
+        sb.append(journal)
 
         sb.append("=================================\n")
         return DiagnosticMasker.mask(sb.toString())
@@ -169,6 +220,9 @@ object DiagnosticReport {
             else runNodeDirect(bypassProxy, directHosts)
         }
         val viaBypass = bypassProxy?.let { proxy -> executor.submit<VideoProbeRun> { runVideoProbe(app, proxy, bypassHosts) } }
+        val extras = executor.submit<String> {
+            com.rupleide.netfix.core.help.HelpYoutubeExtras.report(port, if (port == null) null else com.rupleide.netfix.core.help.HelpProbes.tunnelDnsServer(app))
+        }
         executor.shutdown()
 
         fun await(future: java.util.concurrent.Future<VideoProbeRun>, hosts: List<String>): VideoProbeRun {
@@ -189,10 +243,19 @@ object DiagnosticReport {
         } else {
             sb.append(describeVideoProbe("Через обход", await(viaBypass, bypassHosts)))
         }
+        val extrasLeft = (VIDEO_PROBE_BUDGET_MS - (System.currentTimeMillis() - started)).coerceAtLeast(1L)
+        sb.append(
+            try {
+                extras.get(extrasLeft, java.util.concurrent.TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                "Обложки и Shorts: проверить не успел\n"
+            }
+        )
+        com.rupleide.netfix.core.help.HelpSites.youtubeLeftOut(app.getPreferences())?.let { sb.append("${com.rupleide.netfix.core.help.HelpSites.text(it)}\n") }
         executor.shutdownNow()
     }
 
-    private fun appendScan(sb: StringBuilder) {
+    private fun appendScan(sb: StringBuilder, compactor: ReportCompactor) {
         var any = false
         NetworkKind.values().forEach { kind ->
             val rows = StrategyTestManager.verifyResults[kind].orEmpty()
@@ -202,41 +265,49 @@ object DiagnosticReport {
             any = true
             sb.append("${kind.displayName}:\n")
             rows.forEach { row ->
-                sb.append("  ${row.totalOk}/${row.total}, ${row.averageMs} мс: ${row.strategy}\n")
+                sb.append("  ${row.totalOk}/${row.total}, ${row.averageMs} мс${row.video?.let { ", ${it.detailText}" }.orEmpty()}: ${compactor.shorten(row.strategy.let { " $it" }).trim()}\n")
             }
         }
         if (!any) sb.append("Результатов скана нет\n")
+        com.rupleide.netfix.core.dpibypass.BlockStats.summary()?.let { sb.append("Как сеть мешала в последнем подборе: $it\n") }
         val failures = AppDebugManager.getLogs().filter { it.contains("[SCANNER] [ERROR]") }.take(MAX_SCAN_ROWS * 2)
         if (failures.isNotEmpty()) {
             sb.append("Причины отказов хостов:\n")
-            failures.forEach { sb.append("  $it\n") }
+            failures.forEach { sb.append("  ${compactor.shorten(it)}\n") }
         }
     }
 
-    private fun appendErrors(sb: StringBuilder) {
+    private fun appendErrors(sb: StringBuilder, compactor: ReportCompactor) {
         if (!AppDebugManager.isLoggingEnabled()) {
-            sb.append("Запись логов выключена. Включите её в Настройках → Отладка и повторите проблему\n")
+            sb.append("Запись логов выключена. Включите её в Настройках («Логи и диагностика», «Дополнительно», на ТВ раздел «Отладка») и повторите проблему\n")
             return
         }
-        val lines = AppDebugManager.getLogs()
-            .filter { line -> errorMarkers.any { line.contains(it) } && !line.contains("[SCANNER] [ERROR]") }
-            .take(MAX_ERROR_LINES)
-            .reversed()
+        val lines = compactor.frequent(
+            AppDebugManager.getLogs().reversed(),
+            { line -> errorMarkers.any(line::contains) },
+            MAX_FREQUENT_ERRORS
+        )
         if (lines.isEmpty()) sb.append("Ошибок нет\n") else lines.forEach { sb.append(it).append('\n') }
     }
 
-    private fun appendJournal(sb: StringBuilder) {
-        if (!AppDebugManager.isLoggingEnabled()) {
-            sb.append("Запись логов выключена\n")
-            return
-        }
-        val lines = AppDebugManager.getLogs().take(MAX_JOURNAL_LINES).reversed()
-        if (lines.isEmpty()) sb.append("Журнал пуст\n") else lines.forEach { sb.append(it).append('\n') }
+    private fun appendTail(sb: StringBuilder, lines: List<String>, limit: Int) {
+        if (lines.size > limit) sb.append("Более ранние строки не вошли: ${lines.size - limit}\n")
+        lines.takeLast(limit).forEach { sb.append(it).append('\n') }
+    }
+
+    private fun writeReport(context: Context): File {
+        val file = File(context.cacheDir, FILE_NAME)
+        file.writeText(build(context, probeVideo = true))
+        return file
+    }
+
+    fun save(context: Context): String {
+        val saved = com.rupleide.netfix.core.help.HelpReport.saveToDownloads(context, writeReport(context))
+        return if (saved != null) "Файл сохранён: $saved" else "Не получилось сохранить файл"
     }
 
     fun shareOrSave(context: Context): String? {
-        val file = File(context.cacheDir, FILE_NAME)
-        file.writeText(build(context, probeVideo = true))
+        val file = writeReport(context)
         val canShare = com.rupleide.netfix.core.help.HelpReport.canShare(context)
         if (canShare) {
             try {
@@ -254,7 +325,6 @@ object DiagnosticReport {
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "NetFix Mobile: диагностика")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(send, "Поделиться диагностикой").apply {

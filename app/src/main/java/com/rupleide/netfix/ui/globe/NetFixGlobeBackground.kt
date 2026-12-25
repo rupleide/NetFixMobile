@@ -347,7 +347,7 @@ fun NetFixGlobeBackground(
 
     LaunchedEffect(mesh) {
         if (mesh != null) {
-            meshAlpha.animateTo(1f, tween(GlobeMotion.MESH_IN_MS, easing = GlobeMotion.Decelerate))
+            if (com.rupleide.netfix.ui.newyear.NewYear.on) meshAlpha.snapTo(1f) else meshAlpha.animateTo(1f, tween(GlobeMotion.MESH_IN_MS, easing = GlobeMotion.Decelerate))
         }
     }
 
@@ -362,6 +362,7 @@ fun NetFixGlobeBackground(
         var last = -1L
         while (isActive) {
             withFrameNanos { now ->
+                if (com.rupleide.netfix.ui.newyear.NewYear.tooEarly(last, now, gap)) return@withFrameNanos
                 if (last >= 0L) {
                     val intervalMs = (now - last) / 1_000_000f
                     val dt = ((now - last) / 1_000_000_000f).coerceAtMost(0.1f)
@@ -392,7 +393,8 @@ fun NetFixGlobeBackground(
             } else {
                 calmTicks = 0
             }
-            delay((gap - 17L).coerceAtLeast(1L))
+            val spent = if (com.rupleide.netfix.ui.newyear.NewYear.on) (System.nanoTime() - last) / 1_000_000L + com.rupleide.netfix.ui.newyear.NewYear.FRAME_SLACK_MS else 17L
+            delay((gap - spent).coerceAtLeast(1L))
         }
     }
 

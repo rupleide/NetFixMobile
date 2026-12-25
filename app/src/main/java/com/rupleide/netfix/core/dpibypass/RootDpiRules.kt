@@ -12,6 +12,11 @@ internal data class RootDpiRules(
         require(port in 1024..65535)
     }
 
+    companion object {
+        const val CLEANUP_FAILED_EXIT = 76
+        private val webPorts = listOf(80, 443)
+    }
+
     private val chain = "NFX_ROOT_$ownerUid"
 
     fun cleanup(): String = buildString {
@@ -37,7 +42,7 @@ internal data class RootDpiRules(
         appendLine("cleanup() {")
         append(cleanup())
         appendLine("}")
-        appendLine("trap 'status=\$?; trap - EXIT; cleanup || status=1; exit \"\$status\"' EXIT")
+        appendLine("trap 'status=\$?; trap - EXIT; cleanup || status=$CLEANUP_FAILED_EXIT; exit \"\$status\"' EXIT")
         appendLine("trap 'exit 0' HUP INT TERM")
         appendLine("cleanup")
         appendLine("iptables -w 5 -t nat -N $chain")
@@ -47,10 +52,14 @@ internal data class RootDpiRules(
         appendLine("iptables -w 5 -t nat -A $chain -d 127.0.0.0/8 -j RETURN")
         for (uid in appUids.sorted()) for (iface in interfaces.sorted()) {
             val match = "-m owner --uid-owner $uid -o '$iface'"
-            appendLine("iptables -w 5 -t nat -A $chain $match -p tcp -m multiport --dports 80,443 -j REDIRECT --to-ports $port")
+            for (webPort in webPorts) {
+                appendLine("iptables -w 5 -t nat -A $chain $match -p tcp --dport $webPort -j REDIRECT --to-ports $port")
+            }
             appendLine("iptables -w 5 -t filter -A $chain $match -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable")
             appendLine("if [ \"\$ipv6\" = 1 ]; then")
-            appendLine("ip6tables -w 5 -t filter -A $chain $match -p tcp -m multiport --dports 80,443 -j REJECT --reject-with tcp-reset")
+            for (webPort in webPorts) {
+                appendLine("ip6tables -w 5 -t filter -A $chain $match -p tcp --dport $webPort -j REJECT --reject-with tcp-reset")
+            }
             appendLine("ip6tables -w 5 -t filter -A $chain $match -p udp --dport 443 -j REJECT --reject-with icmp6-port-unreachable")
             appendLine("fi")
         }

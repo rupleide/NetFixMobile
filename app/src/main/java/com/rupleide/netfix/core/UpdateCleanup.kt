@@ -10,7 +10,7 @@ object UpdateCleanup {
     const val KEY_CLEANED_FOR = "clean_start_version_code"
 
     private val keepPrefixes = listOf(
-        "byedpi_", "compat_", "tgproxy_", "manual_status_", "wizard_", "ui_show_"
+        "byedpi_", "compat_", "tgproxy_", "manual_status_", "wizard_", "ui_show_", "apk_download_", "video_group_", "quic_route_"
     )
 
     private val dropDespitePrefix = setOf(
@@ -23,13 +23,13 @@ object UpdateCleanup {
         "onboarding_completed", "is_setup_complete", "current_test_index",
         "secret_key", "tg_proxy_configured", "tg_proxy_wakelock_enabled", "telegram_proxy_enabled_by_user",
         "open_tg_on_connect", "selected_apps", "applist_type", "apps_defaults_version", "ai_apps_user_removed",
-        "youtube_client_package", "youtube_mode", "wants_youtube_bypass", "custom_dns_preset", "scan_check_discord",
+        "youtube_client_package", "youtube_mode", "wants_youtube_bypass", "custom_dns_preset", "scan_check_discord", "scan_strategy_limit", "scan_all_strategies", "quality_watch_auto_switch",
         "universal_strategy", "last_scan_network_kind", "verified_at", "strategy_manual_mode", "was_manual_selection",
         "is_smart_tv", "device_type_tv", "autostart", "auto_connect_on_start", "auto_update_enabled", "update_channel",
         "debug_log_enabled", "qr_codes_enabled", "ipv6_enable", "proxy_port", "work_mode", "performance_mode",
-        "econom_mode", "service_enabled", "lite_animations", "strategy_sort_mode", "strategy_sort_by_latency",
+        "econom_mode", "service_enabled", com.rupleide.netfix.core.dpibypass.WarpBackup.KEY_ON, "lite_animations", "strategy_sort_mode", "strategy_sort_by_latency",
         "tunnel_dns_sort_keys", "private_dns_sort_keys", "network_assistant_hint_dismissed",
-        "stable_proxy_hint_dismissed", "long_press_hint_count", "yt_check_done", "yt_check_failed",
+        "stable_proxy_hint_dismissed", "tv_rail_pinned", "dns_backup_saved", "excluded_apps", "site_list", "site_list_mode", "tv_launcher_offered", "long_press_hint_count", "new_year_theme", "new_year_season_started", "new_year_season_ended", "yt_check_done", "yt_check_failed",
         "honor", "huawei", "meizu", "oneplus", "oppo", "poco", "realme", "redmi", "samsung", "vivo", "xiaomi"
     )
 

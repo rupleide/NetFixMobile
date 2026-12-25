@@ -100,7 +100,7 @@ internal fun SortMenu(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, tint = Nf.TextSub, modifier = Modifier.size(18.dp))
-            Text("Сортировка", color = Nf.TextSub, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            if (secondary == null) Text("Сортировка", color = Nf.TextSub, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             Text(
                 summary,
                 color = Nf.Text,

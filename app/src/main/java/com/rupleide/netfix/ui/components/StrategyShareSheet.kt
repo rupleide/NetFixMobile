@@ -37,7 +37,7 @@ fun SharedStrategySheet() {
         onDismissRequest = close,
         icon = R.drawable.ic_youtube,
         title = title,
-        subtitle = "Способ появится в списке на вкладке YouTube. Проверьте его там перед выбором.\n\n${shared?.command.orEmpty()}",
+        subtitle = "Способ появится в списке на вкладке «Ютуб». Проверьте его там перед выбором.\n\n${shared?.command.orEmpty()}",
         options = listOf(
             NetFixSheetOption(label = "Добавить") {
                 val current = shared ?: return@NetFixSheetOption

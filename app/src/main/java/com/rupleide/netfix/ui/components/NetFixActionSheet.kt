@@ -101,7 +101,7 @@ fun NetFixActionSheet(
     title: String,
     subtitle: String,
     options: List<NetFixSheetOption>,
-    closeLabel: String = "Закрыть",
+    closeLabel: String? = "Закрыть",
     footnote: String? = null
 ) {
     val context = LocalContext.current
@@ -335,15 +335,17 @@ fun NetFixActionSheet(
                                     onSelected = { option.onClick() }
                                 )
                             }
-                            Spacer(Modifier.height(4.dp))
-                            SheetCloseButton(
-                                label = closeLabel,
-                                staggerIndex = options.size,
-                                totalItems = options.size + 1,
-                                transition = transition,
-                                focusRequester = closeFocusRequester,
-                                onClick = onDismissRequest
-                            )
+                            if (closeLabel != null) {
+                                Spacer(Modifier.height(4.dp))
+                                SheetCloseButton(
+                                    label = closeLabel,
+                                    staggerIndex = options.size,
+                                    totalItems = options.size + 1,
+                                    transition = transition,
+                                    focusRequester = closeFocusRequester,
+                                    onClick = onDismissRequest
+                                )
+                            }
                         }
                     }
                 } else {
@@ -449,22 +451,24 @@ fun NetFixActionSheet(
                             }
                         }
 
-                        Spacer(Modifier.height(10.dp))
+                        if (closeLabel != null) {
+                            Spacer(Modifier.height(10.dp))
 
-                        Box(
-                            modifier = Modifier.graphicsLayer {
-                                alpha = closeButtonProgress
-                                translationY = (1f - closeButtonProgress) * 24f
+                            Box(
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = closeButtonProgress
+                                    translationY = (1f - closeButtonProgress) * 24f
+                                }
+                            ) {
+                                SheetCloseButton(
+                                    label = closeLabel,
+                                    staggerIndex = options.size,
+                                    totalItems = options.size + 1,
+                                    transition = transition,
+                                    focusRequester = closeFocusRequester,
+                                    onClick = onDismissRequest
+                                )
                             }
-                        ) {
-                            SheetCloseButton(
-                                label = closeLabel,
-                                staggerIndex = options.size,
-                                totalItems = options.size + 1,
-                                transition = transition,
-                                focusRequester = closeFocusRequester,
-                                onClick = onDismissRequest
-                            )
                         }
                     }
                 }

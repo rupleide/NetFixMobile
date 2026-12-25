@@ -78,7 +78,6 @@ object HelpReport {
             type = "text/plain"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_TEXT, text)
-            putExtra(Intent.EXTRA_SUBJECT, "NetFix Mobile: диагностика")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -144,8 +143,13 @@ object HelpReport {
             }
             val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             uri?.let { target ->
-                context.contentResolver.openOutputStream(target)?.use { output -> file.inputStream().use { it.copyTo(output) } }
-                "Загрузки/${file.name}"
+                val written = context.contentResolver.openOutputStream(target)?.use { output -> file.inputStream().use { it.copyTo(output) } }
+                if (written == null || written != file.length()) {
+                    context.contentResolver.delete(target, null, null)
+                    null
+                } else {
+                    "Загрузки/${file.name}"
+                }
             }
         } else {
             val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir

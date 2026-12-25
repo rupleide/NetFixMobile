@@ -40,8 +40,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,9 +55,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rupleide.netfix.core.compat.CompatibilityManager
+import com.rupleide.netfix.core.dnscheck.DnsBackup
 import com.rupleide.netfix.core.dnscheck.DnsCheckResult
+import com.rupleide.netfix.core.dnscheck.SavedDns
+import com.rupleide.netfix.core.dnscheck.TunnelDnsCatalog
 import com.rupleide.netfix.core.dnscheck.TunnelDnsCheck
+import com.rupleide.netfix.core.dpibypass.SecureDnsRelay
 import com.rupleide.netfix.core.dpibypass.StrategyOrdering
+import com.rupleide.netfix.core.help.AiCheck
+import com.rupleide.netfix.core.help.AiState
 import com.rupleide.netfix.core.help.HostVerdict
 import com.rupleide.netfix.ui.components.NetFixHaptic
 import com.rupleide.netfix.ui.components.Nf
@@ -70,7 +79,9 @@ import androidx.compose.foundation.focusable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.rupleide.netfix.ui.components.rememberNetFixHaptics
 
 data class TunnelDnsChoice(
@@ -88,7 +99,8 @@ private const val SORT_DNS_KEY = "tunnel_dns_sort_keys"
 private const val DNS_SORT_BEST = "best"
 private const val DNS_SORT_SPEED = "speed"
 private const val DNS_SORT_DEFAULT_KEYS = "best,speed"
-private val ALL_DNS_SORTS = listOf(DNS_SORT_BEST, DNS_SORT_SPEED) + TunnelDnsCheck.targets.map { "target:${it.label}" }
+private val ALL_DNS_SORTS = listOf(DNS_SORT_BEST, DNS_SORT_SPEED) +
+    (TunnelDnsCheck.targets + TunnelDnsCheck.extraAiTargets).map { "target:${it.label}" }.distinct()
 
 private data class DnsVerdict(val label: String, val textColor: Color, val dotColor: Color)
 
@@ -126,13 +138,54 @@ fun TunnelDnsSheet(
     val prefs = remember { context.getSharedPreferences(context.packageName + "_preferences", android.content.Context.MODE_PRIVATE) }
     var sortKeys by remember { mutableStateOf(parseSortKeys(prefs.getString(sortPrefKey, DNS_SORT_DEFAULT_KEYS), ALL_DNS_SORTS)) }
     var openedKey by remember { mutableStateOf<String?>(null) }
-    val opened = choices.firstOrNull { it.key == openedKey }
+    val scope = rememberCoroutineScope()
+    var savedRevision by remember { mutableIntStateOf(0) }
+    val ownChoice = choices.firstOrNull { it.key == TunnelDnsCatalog.CUSTOM }
+    LaunchedEffect(visible) {
+        if (visible && ownChoice != null) {
+            DnsBackup.rememberCurrent(prefs)
+            savedRevision++
+        }
+    }
+    val savedDns = remember(visible, savedRevision, ownChoice != null) {
+        if (ownChoice == null) emptyList() else DnsBackup.others(prefs)
+    }
+    val allChoices = choices + savedDns.map { saved ->
+        TunnelDnsChoice(
+            key = saved.key,
+            label = saved.name,
+            address = "Запасной DNS",
+            selected = false,
+            server = { saved.servers }
+        )
+    }
+    val selectChoice: (TunnelDnsChoice) -> Unit = { choice ->
+        val saved = savedDns.firstOrNull { it.key == choice.key }
+        if (saved == null || ownChoice == null) {
+            onSelect(choice)
+        } else {
+            scope.launch {
+                val fresh = if (CompatibilityManager.parseDnsServers(saved.name).isNotEmpty()) emptyList() else TunnelDnsCheck.resolveServers(saved.name)
+                CompatibilityManager.setCustomTunnelDns(prefs, fresh.ifEmpty { saved.servers }.joinToString(", "), saved.name)
+                onSelect(ownChoice)
+            }
+        }
+    }
+    val removeSaved: (SavedDns) -> Unit = { saved ->
+        DnsBackup.remove(prefs, saved.name)
+        savedRevision++
+        openedKey = null
+        scope.launch(Dispatchers.IO) {
+            if (SecureDnsRelay.isRunning) SecureDnsRelay.start(context)
+        }
+    }
+    val opened = allChoices.firstOrNull { it.key == openedKey }
     val network = remember(visible) {
         TunnelDnsCheck.load(context)
         TunnelDnsCheck.networkKey(context)
     }
     val resultOf = { key: String -> TunnelDnsCheck.resultFor(network, key) }
-    val anyBusy = choices.any { TunnelDnsCheck.isBusy(it.key) }
+    val anyBusy = allChoices.any { TunnelDnsCheck.isBusy(it.key) }
     val answerMsOf = { key: String -> resultOf(key)?.answerMs?.takeIf { ms -> ms >= 0 } ?: Long.MAX_VALUE }
 
     val openedOf = { target: String? ->
@@ -141,8 +194,8 @@ fun TunnelDnsSheet(
                 if (target == null) {
                     result.okTargets to result.totalTargets
                 } else {
-                    val checkTarget = TunnelDnsCheck.targets.first { it.label == target }
-                    (if (result.verdictFor(checkTarget) == HostVerdict.Ok) 1 else 0) to 1
+                    val checkTarget = TunnelDnsCheck.targets.firstOrNull { it.label == target }
+                    (if (checkTarget != null && result.verdictFor(checkTarget) == HostVerdict.Ok) 1 else 0) to 1
                 }
             }
         }
@@ -151,10 +204,10 @@ fun TunnelDnsSheet(
         when (key) {
             DNS_SORT_BEST -> StrategyOrdering.byOpened(openedOf(null))
             DNS_SORT_SPEED -> StrategyOrdering.byLatency<TunnelDnsChoice> { answerMsOf(it.key).takeIf { ms -> ms != Long.MAX_VALUE } }
-            else -> StrategyOrdering.byOpened(openedOf(TunnelDnsCheck.targets.first { "target:${it.label}" == key }.label))
+            else -> StrategyOrdering.byOpened(openedOf(key.removePrefix("target:")))
         }
     }
-    val displayed = StrategyOrdering.sortedByCriteria(choices, criteria)
+    val displayed = StrategyOrdering.sortedByCriteria(allChoices, criteria)
 
     val startCheck: (TunnelDnsChoice) -> Unit = { choice ->
         TunnelDnsCheck.start(context, choice.key, choice.server, choice.systemDns, choice.encrypted, checkWithoutNetFix)
@@ -185,7 +238,7 @@ fun TunnelDnsSheet(
                         text = if (anyBusy) "Проверяю…" else "Проверить все",
                         style = NfButtonStyle.Secondary,
                         modifier = entry(5).fillMaxWidth(),
-                        onClick = { if (!anyBusy) choices.filter { it.address.isNotBlank() || it.systemDns }.forEach(startCheck) }
+                        onClick = { if (!anyBusy) allChoices.filter { it.address.isNotBlank() || it.systemDns }.forEach(startCheck) }
                     )
                 }
             }
@@ -207,8 +260,9 @@ fun TunnelDnsSheet(
             label = "dnsSheetBody"
         ) { screenKey ->
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val detail = choices.firstOrNull { it.key == screenKey }
+                val detail = allChoices.firstOrNull { it.key == screenKey }
                 if (detail != null) {
+                    val removable = savedDns.firstOrNull { it.key == detail.key }
                     DnsDetail(
                         choice = detail,
                         result = resultOf(detail.key),
@@ -217,12 +271,13 @@ fun TunnelDnsSheet(
                         entry = entry,
                         onCheck = { startCheck(detail) },
                         onSelect = {
-                            onSelect(detail)
+                            selectChoice(detail)
                             openedKey = null
-                        }
+                        },
+                        onRemove = if (removable == null) null else ({ removeSaved(removable) })
                     )
                 } else {
-                    if (choices.any { resultOf(it.key) != null }) {
+                    if (allChoices.any { resultOf(it.key) != null }) {
                         SortMenu(
                             options = listOf(
                                 SortOption(DNS_SORT_BEST, "Работе", "работа")
@@ -252,7 +307,7 @@ fun TunnelDnsSheet(
                             checking = TunnelDnsCheck.isBusy(choice.key),
                             focusRequester = selectedFocus.takeIf { tv && choice.selected },
                             modifier = entry(minOf(index + 1, 4)),
-                            onSelect = { onSelect(choice) },
+                            onSelect = { selectChoice(choice) },
                             onOpen = { openedKey = choice.key }
                         )
                     }
@@ -386,7 +441,8 @@ private fun DnsDetail(
     tv: Boolean,
     entry: @Composable (Int) -> Modifier,
     onCheck: () -> Unit,
-    onSelect: () -> Unit
+    onSelect: () -> Unit,
+    onRemove: (() -> Unit)? = null
 ) {
     val verdict = dnsVerdictOf(result)
     val shape = RoundedCornerShape(14.dp)
@@ -471,6 +527,7 @@ private fun DnsDetail(
             label = target.label,
             hosts = target.hosts.joinToString(", ") { it.substringBefore('/') },
             verdict = targetVerdict,
+            basis = if (busy) null else result?.aiVerdict(target)?.takeIf { it.service == AiCheck.CHATGPT && it.state != AiState.Closed }?.basis,
             unconfirmed = TunnelDnsCheck.unconfirmed(target),
             tv = tv,
             modifier = entry(minOf(index + 2, 4))
@@ -478,10 +535,19 @@ private fun DnsDetail(
     }
 
     if (!tv) actions(entry(4))
+    if (onRemove != null) {
+        var confirmRemove by remember(choice.key) { mutableStateOf(false) }
+        NfButton(
+            text = if (confirmRemove) "Точно удалить?" else "Удалить",
+            style = if (confirmRemove) NfButtonStyle.DangerSolid else NfButtonStyle.Danger,
+            modifier = entry(4).fillMaxWidth(),
+            onClick = { if (confirmRemove) onRemove() else confirmRemove = true }
+        )
+    }
 }
 
 @Composable
-private fun TargetRow(label: String, hosts: String, verdict: HostVerdict?, unconfirmed: Boolean, tv: Boolean, modifier: Modifier) {
+private fun TargetRow(label: String, hosts: String, verdict: HostVerdict?, basis: String?, unconfirmed: Boolean, tv: Boolean, modifier: Modifier) {
     val shape = RoundedCornerShape(12.dp)
     val (icon, tint, note) = when (verdict) {
         HostVerdict.Ok -> if (unconfirmed) Triple(Icons.Default.Help, Nf.Yellow, "Сервер отвечает, проверьте в приложении")
@@ -505,11 +571,11 @@ private fun TargetRow(label: String, hosts: String, verdict: HostVerdict?, uncon
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, color = Nf.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
             Text(
-                if (note.isNotEmpty()) note else hosts,
+                if (note.isEmpty()) hosts else if (basis != null) "$note. $basis" else note,
                 color = if (note.isNotEmpty()) tint else Nf.TextSub,
                 fontWeight = FontWeight.Medium,
                 fontSize = 12.sp,
-                maxLines = 2,
+                maxLines = if (basis != null) 4 else 2,
                 overflow = TextOverflow.Ellipsis
             )
         }

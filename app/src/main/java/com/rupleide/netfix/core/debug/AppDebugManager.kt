@@ -11,9 +11,14 @@ import java.util.Locale
 
 object AppDebugManager {
     private const val MAX_LOGS = 20_000
-    private val logs = java.util.ArrayList<String>()
+    private val logs = ArrayDeque<String>()
     private val dateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val fileDateFormat = SimpleDateFormat("dd.MM HH:mm:ss.SSS", Locale.US)
+    @Volatile
     private var isEnabled = false
+    private var settingsListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
+    private var screensWatched = false
+    private const val MAX_SETTING_LENGTH = 200
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var statsSampler: Thread? = null
     private const val STATS_INTERVAL_MS = 10_000L
@@ -25,6 +30,31 @@ object AppDebugManager {
     private const val CORE_DEBUG_PREFIX = "[DEBUG] "
     private var coreLogPoller: Thread? = null
     private var powerReceiver: android.content.BroadcastReceiver? = null
+
+    private const val EMPTY_CONNECT_REPORT_MS = 60_000L
+    private val sessionNumber = Regex("Сеанс #(\\d+) ")
+    private var emptyConnects = 0
+    private var emptyConnectsReportedAt = 0L
+
+    fun withoutEmptyConnects(lines: List<String>): Pair<List<String>, Int> {
+        val empty = lines.filter { it.contains("закрыл до рукопожатия: early eof") }
+            .mapNotNull { sessionNumber.find(it)?.groupValues?.get(1) }
+            .toSet()
+        if (empty.isEmpty()) return lines to 0
+        return lines.filterNot { sessionNumber.find(it)?.groupValues?.get(1) in empty } to empty.size
+    }
+
+    private fun recordCoreLines() {
+        val (lines, skipped) = withoutEmptyConnects(coreLogLines())
+        lines.forEach { log(it) }
+        emptyConnects += skipped
+        val now = System.currentTimeMillis()
+        if (emptyConnects > 0 && now - emptyConnectsReportedAt >= EMPTY_CONNECT_REPORT_MS) {
+            log("$CORE_LOG_PREFIX пустых подключений: $emptyConnects. Так выглядит и проверка порта самим NetFix")
+            emptyConnects = 0
+            emptyConnectsReportedAt = now
+        }
+    }
 
     private fun coreLogLines(): List<String> {
         val raw = try {
@@ -61,7 +91,11 @@ object AppDebugManager {
     }
 
     private fun describeTelegramClients(appContext: Context): String {
-        val installed = com.rupleide.netfix.core.help.HelpReport.telegramPackages.mapNotNull { packageName ->
+        return describeInstalled(appContext, com.rupleide.netfix.core.help.HelpReport.telegramPackages)
+    }
+
+    private fun describeInstalled(appContext: Context, packages: Collection<String>): String {
+        val installed = packages.mapNotNull { packageName ->
             try {
                 val info = appContext.packageManager.getPackageInfo(packageName, 0)
                 "$packageName ${info.versionName}"
@@ -75,6 +109,7 @@ object AppDebugManager {
     private fun startPowerRecording(appContext: Context) {
         log("Питание: ${describePower(appContext)}")
         log("Клиенты Telegram: ${describeTelegramClients(appContext)}")
+        log("${YoutubeTrace.PREFIX} установлены ${describeInstalled(appContext, com.rupleide.netfix.core.YoutubeClient.knownClients)}")
         if (powerReceiver != null) return
         val receiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -124,12 +159,14 @@ object AppDebugManager {
 
     fun init(context: Context) {
         val prefs = context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
-        isEnabled = BuildConfig.DEBUG || prefs.getBoolean("debug_log_enabled", false)
-        if (isEnabled) startBackgroundRecording(context.applicationContext)
+        isEnabled = alwaysOn || prefs.getBoolean("debug_log_enabled", false)
+        if (!isEnabled) return
+        startBackgroundRecording(context.applicationContext)
+        ExitReasons.last(context)?.let { log("Прошлый раз NetFix закрылся: $it") }
     }
 
     fun setEnabled(context: Context, enabled: Boolean) {
-        if (BuildConfig.DEBUG) return
+        if (alwaysOn) return
         isEnabled = enabled
         val prefs = context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE)
         prefs.edit().putBoolean("debug_log_enabled", enabled).apply()
@@ -138,6 +175,7 @@ object AppDebugManager {
             synchronized(logs) {
                 logs.clear()
             }
+            Journal.clear(context)
         } else {
             log("Отладка включена")
             startBackgroundRecording(context.applicationContext)
@@ -158,11 +196,71 @@ object AppDebugManager {
         return "$transport, интернет=$internet, проверена=$validated"
     }
 
+    private fun describeSetting(key: String, value: Any?): String = when {
+        key.contains("secret", ignoreCase = true) -> "(скрыто)"
+        value is Set<*> -> "${value.size} шт."
+        else -> value.toString().replace('\n', ' ').take(MAX_SETTING_LENGTH)
+    }
+
+    private fun startSettingsRecording(appContext: Context) {
+        if (settingsListener != null) return
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+            log(if (key == null) "Настройки очищены" else "Настройка $key: ${if (prefs.contains(key)) describeSetting(key, prefs.all[key]) else "удалена"}")
+        }
+        appContext.getSharedPreferences(appContext.packageName + "_preferences", Context.MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(listener)
+        settingsListener = listener
+    }
+
+    private fun startScreenRecording(appContext: Context) {
+        if (screensWatched) return
+        val application = appContext as? android.app.Application ?: return
+        screensWatched = true
+        application.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
+            private var shown = 0
+
+            override fun onActivityStarted(activity: android.app.Activity) {
+                shown += 1
+                if (shown == 1) log("NetFix открыт на экране")
+            }
+
+            override fun onActivityStopped(activity: android.app.Activity) {
+                shown -= 1
+                if (shown == 0) log("NetFix свёрнут")
+            }
+
+            override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) = Unit
+            override fun onActivityResumed(activity: android.app.Activity) = Unit
+            override fun onActivityPaused(activity: android.app.Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) = Unit
+            override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+        })
+        application.registerComponentCallbacks(object : android.content.ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) = log("Android просит освободить память, уровень $level")
+            override fun onConfigurationChanged(config: android.content.res.Configuration) = Unit
+            override fun onLowMemory() = log("На телефоне заканчивается память")
+        })
+    }
+
+    private fun describeDns(properties: android.net.LinkProperties): String {
+        val servers = properties.dnsServers.joinToString { it.hostAddress.orEmpty() }.ifEmpty { "нет" }
+        val privateDns = when {
+            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P -> "неизвестно"
+            !properties.isPrivateDnsActive -> "выключен"
+            else -> properties.privateDnsServerName ?: "автоматически"
+        }
+        return "${properties.interfaceName}, DNS $servers, частный DNS $privateDns"
+    }
+
     private fun startBackgroundRecording(appContext: Context) {
+        Journal.start(appContext)
+        startSettingsRecording(appContext)
+        startScreenRecording(appContext)
         if (networkCallback == null) {
             val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
             val callback = object : android.net.ConnectivityManager.NetworkCallback() {
                 private var lastSummary = ""
+                private var lastDns = ""
 
                 override fun onCapabilitiesChanged(network: android.net.Network, capabilities: android.net.NetworkCapabilities) {
                     val summary = describeNetwork(capabilities)
@@ -171,8 +269,16 @@ object AppDebugManager {
                     log("Сеть по умолчанию: $summary")
                 }
 
+                override fun onLinkPropertiesChanged(network: android.net.Network, properties: android.net.LinkProperties) {
+                    val summary = describeDns(properties)
+                    if (summary == lastDns) return
+                    lastDns = summary
+                    log("Подключение: $summary")
+                }
+
                 override fun onLost(network: android.net.Network) {
                     lastSummary = ""
+                    lastDns = ""
                     log("Сеть по умолчанию потеряна")
                 }
             }
@@ -218,7 +324,7 @@ object AppDebugManager {
                     } catch (_: InterruptedException) {
                         break
                     }
-                    coreLogLines().forEach { log(it) }
+                    recordCoreLines()
                     val now = System.currentTimeMillis()
                     if (now - lastPowerCheck >= POWER_POLL_MS) {
                         lastPowerCheck = now
@@ -240,9 +346,16 @@ object AppDebugManager {
             coreLogPoller = poller
         }
         startPowerRecording(appContext)
+        YoutubeTrace.recordingStarted()
     }
 
     private fun stopBackgroundRecording(appContext: Context) {
+        YoutubeTrace.recordingStopped()
+        settingsListener?.let {
+            appContext.getSharedPreferences(appContext.packageName + "_preferences", Context.MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(it)
+        }
+        settingsListener = null
         networkCallback?.let {
             val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
             try {
@@ -264,17 +377,19 @@ object AppDebugManager {
         powerReceiver = null
     }
 
+    val alwaysOn: Boolean get() = BuildConfig.DEBUG || com.rupleide.netfix.core.beta.BetaExpiry.isBetaBuild
+
     fun isLoggingEnabled(): Boolean = isEnabled
 
     fun log(message: String) {
         if (!isEnabled) return
-        val time = dateFormat.format(Date())
-        val entry = "[$time] $message"
+        val now = Date()
         synchronized(logs) {
             if (logs.size >= MAX_LOGS) {
-                logs.removeAt(0)
+                logs.removeFirst()
             }
-            logs.add(entry)
+            logs.addLast("[${dateFormat.format(now)}] $message")
+            Journal.add("[${fileDateFormat.format(now)}] $message")
             loggedTotal += 1
         }
     }
@@ -294,10 +409,12 @@ object AppDebugManager {
         }
     }
 
-    fun clear() {
+    fun clear(context: Context) {
         synchronized(logs) {
             logs.clear()
         }
+        Journal.clear(context)
+        CrashLog.clear(context)
     }
 
     fun generateSystemInfoDump(context: Context, includeSelectedApps: Boolean = true): String {
@@ -389,7 +506,12 @@ object AppDebugManager {
                 sb.append("Режим YouTube: ${if (manualMode) "Вручную" else "Авто"}\n")
                 sb.append("Аргументы ByeDpi: \"$byedpiArgs\"\n")
                 val appListMode = prefs.appListMode()
-                sb.append("Обход приложений: ${if (appListMode == com.rupleide.netfix.core.dpibypass.AppListMode.AllTraffic) "все приложения" else "только выбранные"}\n")
+                val modeText = when (appListMode) {
+                    com.rupleide.netfix.core.dpibypass.AppListMode.AllTraffic -> "все приложения"
+                    com.rupleide.netfix.core.dpibypass.AppListMode.AllExceptSelected -> "все, кроме выбранных"
+                    com.rupleide.netfix.core.dpibypass.AppListMode.SelectedAppsOnly -> "только выбранные"
+                }
+                sb.append("Обход приложений: $modeText\n")
                 val allowedApps = prefs.getStringSet("selected_apps", null)
                 if (allowedApps != null && appListMode == com.rupleide.netfix.core.dpibypass.AppListMode.SelectedAppsOnly) {
                     sb.append("Выбранные приложения для VPN (${allowedApps.size})")

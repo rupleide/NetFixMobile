@@ -4,7 +4,7 @@
 
 <h1>NetFix Mobile</h1>
 
-<p><b>Одна кнопка - и интернет снова работает. Прокси Телеграм (Proxy Telegram) и обход блокировок на телефоне и телевизоре.</b></p>
+<p><b>Одна кнопка - и интернет снова работает. Прокси Телеграм (Proxy Telegram), обход блокировок и YouTube через Cloudflare WARP на телефоне и телевизоре.</b></p>
 
 [![Release](https://img.shields.io/github/v/release/rupleide/NetFixMobile?style=flat-square&color=3b82f6&label=версия)](https://github.com/rupleide/NetFixMobile/releases/latest)
 [![Platform](https://img.shields.io/badge/платформа-Android-green?style=flat-square&logo=android)](https://github.com/rupleide/NetFixMobile/releases/latest)
@@ -41,7 +41,7 @@
 | Источник | Ссылка |
 |:---:|:---:|
 | 🚀 GitHub (рекомендуется) | **[Скачать последнюю версию](https://github.com/rupleide/NetFixMobile/releases/latest)** |
-| ☁️ Google Drive (зеркало) | **[Открыть зеркало](https://drive.google.com/file/d/1nJkMHhbwDs12OhP4IdSkz5tYpcf46d2z/view)** |
+| ☁️ Google Drive (зеркало) | **[Открыть зеркало](https://drive.google.com/file/d/1t2aTz_kIwJugIG8QQF-QexUBIolml2pY/view)** |
 
 </div>
 
@@ -71,8 +71,8 @@
 
 - **Здесь НЕТ вирусов.** Заражать устройства собственных пользователей нет никакого смысла.
 - **Чистые ядра:** приложение использует оригинальные нативные наработки обхода блокировок и локального прокси Телеграм (Proxy Telegram) из проектов **[romanvht/ByeByeDPI](https://github.com/romanvht/ByeByeDPI)** and **[amurcanov/tg-ws-proxy-android](https://github.com/amurcanov/tg-ws-proxy-android)**.
-- **Прозрачность:** NetFix Mobile - это просто удобная оболочка для управления обходом и службой **TgWsProxy Android** (прокси Телеграм / Proxy Telegram). Исходный код доступен для проверки полностью.
-- **VirusTotal:** [проверка APK v1.0.7](https://www.virustotal.com/gui/file/30aab32902c0e492e0a958942b390054aadd4a107188ecf676d8588e8c8ec779).
+- **Прозрачность:** NetFix Mobile - это просто удобная оболочка для управления обходом и службой **TgWsProxy Android** (прокси Телеграм / Proxy Telegram). Исходники движка Cloudflare лежат в [native/netfix-warp](native/netfix-warp).
+- **VirusTotal:** [проверка APK v1.0.8](https://www.virustotal.com/gui/file/7eb0dd1937b0c1bd5a0e526de3bb099239010863744478e929d30f5a12778b5e).
 
 ---
 
@@ -102,13 +102,17 @@
 ## ⚙️ Возможности
 
 *   **Автоподбор стратегий:** NetFix сам находит лучшие конфиги, проверяет их по адресам YouTube и Discord и рекомендует самый надёжный. Для Wi-Fi и мобильной сети стратегии хранятся отдельно и переключаются автоматически.
+*   **YouTube через Cloudflare WARP:** если обычные способы не открывают видео, YouTube можно пустить через бесплатный сервис Cloudflare. Имя и почта не нужны, по умолчанию выключено, подбор способа для этого не требуется.
+*   **«Пробить YouTube»:** внизу вкладки «Ютуб» нажмите «Если ничего не помогло». NetFix до 15 минут сам ищет рабочий вариант, а при неудаче возвращает настройки.
+*   **Нейросети:** подбор DNS для ChatGPT и Gemini одной кнопкой.
+*   **Помощник:** проверяет, что именно не работает, и по шагам предлагает исправления.
 *   **Обход не только для YouTube:** с подходящей стратегией могут работать Discord, Instagram, X и другие сервисы.
 *   **Свои стратегии:** можно вставить конфиг ByeByeDPI, и он будет проверен и участвовать в сканировании.
 *   **Режим Smart TV:** отдельный интерфейс для телевизора с управлением с пульта.
 *   **Экономия батареи:** лёгкий режим анимаций и пауза в фоне.
 *   **Watchdog-служба:** фоновый процесс удерживает туннель активным при переключении между Wi-Fi и мобильным интернетом.
 *   **Автостарт:** обход можно запускать автоматически при включении устройства.
-*   **Исключения приложений:** можно выбрать, какие программы идут через обход, а какие - напрямую.
+*   **Приложения и сайты:** можно выбрать, какие программы и сайты идут через обход, а какие - напрямую.
 
 ---
 
@@ -249,5 +253,5 @@ git clone https://github.com/rupleide/NetFixMobile.git
 
 <div align="center">
   <sub>Разработано с ❤️ для тех, кто хочет просто нажать на кнопку</sub><br/>
-  <sub>v1.0.7 · 2026</sub>
+  <sub>v1.0.8 · 2026</sub>
 </div>

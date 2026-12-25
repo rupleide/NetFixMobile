@@ -7,12 +7,18 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.rupleide.netfix.core.debug.AppDebugManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -185,6 +191,8 @@ object UpdateManager {
     private const val DOWNLOAD_NAME_PREFIX = "apk_download_name_"
     const val UPDATE_FILE = "update.apk"
 
+    var updateProblem by mutableStateOf<UpdateFileProblem?>(null)
+
     val backgroundScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
     private val downloadLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
     private const val STALL_TIMEOUT_MS = 45_000L
@@ -231,6 +239,7 @@ object UpdateManager {
         val shownName = apkNameFromUrl(downloadUrl) ?: ("NetFix-" + fileName)
         withContext(Dispatchers.IO) {
             try {
+                if (fileName == UPDATE_FILE) withContext(Dispatchers.Main) { updateProblem = null }
                 val manager = app.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
                 if (manager == null) {
                     withContext(Dispatchers.Main) {
@@ -245,6 +254,7 @@ object UpdateManager {
                     queryDownload(manager, previousId)
                 } else null
                 if (previous?.status == DownloadManager.STATUS_SUCCESSFUL && fileStillThere(manager, previousId)) {
+                    if (rejectBadFile(app, manager, previousId, fileName, onError)) return@withContext
                     withContext(Dispatchers.Main) {
                         onProgress(1f)
                         if (openWhenDone) openDownloadsToInstall(app, previous.localName ?: shownName, downloadUrl, alreadyDownloaded = true)
@@ -313,6 +323,7 @@ object UpdateManager {
                     when (state.status) {
                         DownloadManager.STATUS_SUCCESSFUL -> {
                             withContext(Dispatchers.Main) { onProgress(1f) }
+                            if (rejectBadFile(app, manager, id, fileName, onError)) return@withContext
                             if (openWhenDone) {
                                 delay(500)
                                 withContext(Dispatchers.Main) {
@@ -332,6 +343,40 @@ object UpdateManager {
                     onError(e.message ?: "Не удалось скачать")
                 }
             }
+        }
+    }
+
+    private suspend fun rejectBadFile(
+        context: Context,
+        manager: DownloadManager,
+        id: Long,
+        fileName: String,
+        onError: (String) -> Unit
+    ): Boolean {
+        val problem = inspectDownload(context, manager, id, fileName) ?: return false
+        AppDebugManager.log("Скачанный файл $fileName не подходит: ${problem.name}")
+        if (problem.damaged) forgetDownload(context, fileName)
+        withContext(Dispatchers.Main) {
+            onError(problem.message)
+            if (fileName == UPDATE_FILE) updateProblem = problem
+        }
+        return true
+    }
+
+    private fun inspectDownload(context: Context, manager: DownloadManager, id: Long, fileName: String): UpdateFileProblem? {
+        var copy: File? = null
+        return try {
+            val target = File.createTempFile("apk_check", ".apk", context.cacheDir)
+            copy = target
+            ParcelFileDescriptor.AutoCloseInputStream(manager.openDownloadedFile(id)).use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+            UpdateFileCheck.inspect(context, target, queryDownload(manager, id)?.total ?: -1L, compareWithInstalled = fileName == UPDATE_FILE)
+        } catch (e: Exception) {
+            AppDebugManager.log("Не удалось проверить скачанный файл $fileName: ${e.message}")
+            null
+        } finally {
+            copy?.delete()
         }
     }
 

@@ -7,10 +7,13 @@ import androidx.compose.ui.focus.focusRequester
 import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -64,6 +67,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -144,6 +148,11 @@ object Nf {
     val Red = Color(0xFFEF4444)
     val RedText = Color(0xFFF87171)
     val SwitchOff = Color(0xFF3A3A3D)
+    val Selected = Color(0xFF2E2E2E)
+    val SelectedLine = Color(0x2EFFFFFF)
+    val SelectedText = Color(0xFFE4E4E7)
+    val Unselected = Color(0xFF242424)
+    val UnselectedLine = Color(0x14FFFFFF)
     val Accent: Brush = SolidColor(Bright)
 }
 
@@ -479,15 +488,11 @@ fun NfSegmented(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    height: Dp = 52.dp,
-    indicatorColor: Color = Nf.Bright,
-    selectedTextColor: Color = Nf.Bg
+    height: Dp = 52.dp
 ) {
     val animationsEnabled = rememberAnimationsEnabled()
     val haptics = rememberNetFixHaptics()
-    val tvSegment = LocalIsTv.current && indicatorColor == Nf.Bright
-    val baseIndicator = if (tvSegment) Color(0xFF343438) else indicatorColor
-    val shownIndicatorColor = if (enabled) baseIndicator else baseIndicator.copy(alpha = 0.35f)
+    val labelSize = 13.sp * (1.2f / LocalDensity.current.fontScale).coerceAtMost(1f)
     val indicatorIndex = remember { Animatable(selectedIndex.toFloat()) }
     LaunchedEffect(selectedIndex) {
         if (animationsEnabled) {
@@ -505,7 +510,8 @@ fun NfSegmented(
             .fillMaxWidth()
             .height(height)
             .clip(RoundedCornerShape(12.dp))
-            .background(Nf.Bg)
+            .background(Color(0xFF161616))
+            .border(1.dp, Nf.UnselectedLine, RoundedCornerShape(12.dp))
             .padding(4.dp)
     ) {
         val gap = 4.dp
@@ -516,8 +522,8 @@ fun NfSegmented(
                 .width(itemWidth)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(10.dp))
-                .background(shownIndicatorColor)
-                .then(if (tvSegment) Modifier.border(1.dp, Color(0x38FFFFFF), RoundedCornerShape(10.dp)) else Modifier)
+                .background(Nf.Surface)
+                .border(1.dp, if (enabled) Nf.Line else Nf.UnselectedLine, RoundedCornerShape(10.dp))
         )
         Row(
             modifier = Modifier.fillMaxSize(),
@@ -555,10 +561,11 @@ fun NfSegmented(
                 ) {
                     Text(
                         text = label,
-                        color = if (!enabled) Nf.TextSub else if (index == selectedIndex) (if (tvSegment) Color.White else selectedTextColor) else Color.White,
+                        color = if (enabled && index == selectedIndex) Nf.Text else Nf.TextSub,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        maxLines = 1
+                        fontSize = labelSize,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -601,6 +608,10 @@ fun Modifier.nfScrollFade(state: ScrollState, edge: Dp = 28.dp): Modifier {
         }
 }
 
+private const val KEYBOARD_OPEN_MS = 450L
+private val SheetTypingKeyboard = 120.dp
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun NfInputField(
     value: String,
@@ -670,8 +681,16 @@ fun NfInputField(
     )
     val focusManager = LocalFocusManager.current
     val tv = LocalIsTv.current
+    val wholeField = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    LaunchedEffect(focused) {
+        if (focused) {
+            kotlinx.coroutines.delay(KEYBOARD_OPEN_MS)
+            wholeField.bringIntoView()
+        }
+    }
     Row(
         modifier = modifier
+            .bringIntoViewRequester(wholeField)
             .fillMaxWidth()
             .height(52.dp)
             .clip(shape)
@@ -737,6 +756,7 @@ fun NfBottomSheet(
     closeHighlighted: Boolean = false,
     onConfirm: (() -> Unit)? = null,
     scrollResetKey: Any? = null,
+    keepTopVisible: Boolean = false,
     footer: (@Composable ColumnScope.(entry: @Composable (Int) -> Modifier) -> Unit)? = null,
     content: @Composable ColumnScope.(entry: @Composable (Int) -> Modifier) -> Unit
 ) {
@@ -871,6 +891,7 @@ fun NfBottomSheet(
     }
     val density = LocalDensity.current
     val imeHeight = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+    val typing = !useTvLayout && imeHeight > SheetTypingKeyboard
     val availableHeight = (configuration.screenHeightDp.dp - imeHeight - 120.dp).coerceAtLeast(180.dp)
     val maxCardHeight = minOf((configuration.screenHeightDp * (if (useTvLayout) 0.86f else maxHeightFraction)).dp, availableHeight)
 
@@ -903,7 +924,7 @@ fun NfBottomSheet(
                     detectTapGestures(onTap = { })
                 }
                 .focusRequester(sheetFocus)
-                .focusProperties { exit = { FocusRequester.Cancel } }
+                .focusProperties { exit = { if (visible) FocusRequester.Cancel else FocusRequester.Default } }
                 .focusGroup()
         ) {
             if (useTvLayout) {
@@ -912,7 +933,7 @@ fun NfBottomSheet(
                         .fillMaxWidth()
                         .background(Nf.Sheet, RoundedCornerShape(28.dp))
                         .border(1.dp, Nf.Line, RoundedCornerShape(28.dp))
-                        .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing), alignment = Alignment.BottomCenter)
+                        .animateContentSize(animationSpec = tween(if (keepTopVisible) 320 else 220, easing = FastOutSlowInEasing), alignment = if (keepTopVisible) Alignment.TopCenter else Alignment.BottomCenter)
                         .then(if (fixedHeight) Modifier.height(maxCardHeight) else Modifier.heightIn(max = maxCardHeight))
                         .padding(24.dp),
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
@@ -955,7 +976,7 @@ fun NfBottomSheet(
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 lineHeight = 22.sp,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center
                             )
@@ -969,7 +990,7 @@ fun NfBottomSheet(
                                 textAlign = TextAlign.Center,
                                 lineHeight = 16.sp,
                                 minLines = 2,
-                                maxLines = 2,
+                                maxLines = 4,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1014,34 +1035,42 @@ fun NfBottomSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(Nf.Sheet, RoundedCornerShape(28.dp))
-                            .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing), alignment = Alignment.BottomCenter)
+                            .animateContentSize(animationSpec = tween(if (keepTopVisible) 320 else 220, easing = FastOutSlowInEasing), alignment = if (keepTopVisible) Alignment.TopCenter else Alignment.BottomCenter)
                             .then(if (fixedHeight) Modifier.height(maxCardHeight) else Modifier.heightIn(max = maxCardHeight))
                             .padding(top = 24.dp, start = 22.dp, end = 22.dp, bottom = 22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(84.dp)
-                                .background(ringColor, CircleShape)
-                                .padding(2.dp)
-                                .background(Nf.Sheet, CircleShape),
-                            contentAlignment = Alignment.Center
+                        AnimatedVisibility(
+                            visible = !typing,
+                            enter = fadeIn(tween(220)) + expandVertically(tween(220)),
+                            exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
                         ) {
-                            AnimatedContent(
-                                targetState = icon,
-                                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
-                                label = "sheetIcon"
-                            ) { shownIcon ->
-                                Icon(
-                                    imageVector = shownIcon,
-                                    contentDescription = null,
-                                    tint = tint,
-                                    modifier = iconModifier.size(34.dp)
-                                )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(84.dp)
+                                        .background(ringColor, CircleShape)
+                                        .padding(2.dp)
+                                        .background(Nf.Sheet, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AnimatedContent(
+                                        targetState = icon,
+                                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+                                        label = "sheetIcon"
+                                    ) { shownIcon ->
+                                        Icon(
+                                            imageVector = shownIcon,
+                                            contentDescription = null,
+                                            tint = tint,
+                                            modifier = iconModifier.size(34.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(Modifier.height(16.dp))
                             }
                         }
-
-                        Spacer(Modifier.height(16.dp))
 
                         AnimatedContent(
                             targetState = title,
@@ -1054,24 +1083,32 @@ fun NfBottomSheet(
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 lineHeight = 22.sp,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center
                             )
                         }
-                        if (subtitle.isNotBlank()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = subtitle,
-                                color = Nf.TextSub,
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
-                                textAlign = TextAlign.Center,
-                                minLines = 2,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp)
-                            )
+                        AnimatedVisibility(
+                            visible = !typing,
+                            enter = fadeIn(tween(220)) + expandVertically(tween(220)),
+                            exit = fadeOut(tween(160)) + shrinkVertically(tween(220))
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (subtitle.isNotBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = subtitle,
+                                        color = Nf.TextSub,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        textAlign = TextAlign.Center,
+                                        minLines = 2,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp)
+                                    )
+                                }
+                            }
                         }
 
 
@@ -1086,7 +1123,7 @@ fun NfBottomSheet(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .nfScrollFade(contentScroll)
+                                    .nfScrollFade(contentScroll, edge = if (typing) 10.dp else 28.dp)
                                     .verticalScroll(contentScroll),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {

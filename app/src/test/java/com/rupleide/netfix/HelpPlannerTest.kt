@@ -11,6 +11,7 @@ import com.rupleide.netfix.core.help.HelpFix
 import com.rupleide.netfix.core.help.HelpFixKind
 import com.rupleide.netfix.core.help.HelpLevel
 import com.rupleide.netfix.core.help.HelpPlanner
+import com.rupleide.netfix.core.help.HelpProbe
 import com.rupleide.netfix.core.help.HelpSymptom
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -194,9 +195,9 @@ class HelpPlannerTest {
     }
 
     @Test
-    fun discordOnMobileExplainsTheOperatorInsteadOfGenericAdvice() {
+    fun discordOnMobileAsksToCheckWifiWithoutBlamingAnyone() {
         val mobile = HelpFacts(targetPackage = HelpPlanner.DISCORD_PACKAGE, networkKind = NetworkKind.Mobile)
-        assertTrue(HelpPlanner.detailFor(HelpFix.AdviceVpn, mobile)!!.contains("Оператор"))
+        assertTrue(HelpPlanner.detailFor(HelpFix.AdviceVpn, mobile)!!.contains("Wi-Fi"))
         assertNull(HelpPlanner.detailFor(HelpFix.AdviceVpn, mobile.copy(networkKind = NetworkKind.Wifi)))
     }
 
@@ -355,5 +356,130 @@ class HelpPlannerTest {
         HelpSymptom.entries.filter { it != HelpSymptom.ScanZero }.forEach { symptom ->
             assertFalse(symptom.name, HelpFix.RestartNetFix in HelpPlanner.fixes(symptom, facts))
         }
+    }
+
+    @Test
+    fun usualWayComesBackWhenCloudflareIsOn() {
+        listOf(HelpSymptom.YoutubeDown, HelpSymptom.YoutubeSlow, HelpSymptom.Tv).forEach { symptom ->
+            val plan = HelpPlanner.fixes(symptom, HelpFacts(cloudflareOn = true, discordCheckOn = true))
+            assertTrue(HelpFix.YoutubeUsualWay in plan)
+            listOf(HelpFix.UseNextStrategy, HelpFix.UseFasterVideoStrategy, HelpFix.DiscordNotNeeded, HelpFix.YoutubeViaCloudflare).forEach { assertFalse(it in plan) }
+            assertFalse(HelpFix.YoutubeUsualWay in HelpPlanner.fixes(symptom, HelpFacts(cloudflareOffer = true)))
+        }
+    }
+
+    @Test
+    fun silentCloudflareIsReconnectedBeforeLeavingIt() {
+        listOf(HelpSymptom.YoutubeDown, HelpSymptom.YoutubeSlow, HelpSymptom.YoutubeBrowser, HelpSymptom.Tv).forEach { symptom ->
+            val plan = HelpPlanner.fixes(symptom, HelpFacts(cloudflareOn = true, cloudflareSilent = true))
+            assertTrue(symptom.name, HelpFix.ReconnectCloudflare in plan)
+            assertTrue(symptom.name, plan.indexOf(HelpFix.ReconnectCloudflare) < plan.indexOf(HelpFix.YoutubeUsualWay))
+            assertFalse(symptom.name, HelpFix.ReconnectCloudflare in HelpPlanner.fixes(symptom, HelpFacts(cloudflareOn = true)))
+        }
+    }
+
+    @Test
+    fun workingCloudflareNeverLeadsToRescanOrOtherMethods() {
+        val allFailed = HelpProbe(youtubeOk = 0, youtubeTotal = 5, discordOk = 0, discordTotal = 2, averageMs = -1)
+        listOf(HelpSymptom.YoutubeDown, HelpSymptom.YoutubeBrowser, HelpSymptom.Tv).forEach { symptom ->
+            val plan = HelpPlanner.fixes(symptom, HelpFacts(cloudflareOn = true, currentProbe = allFailed, videoNoQuicOffer = true))
+            listOf(HelpFix.RestartNetFix, HelpFix.UseNextStrategy, HelpFix.VideoWithoutQuic).forEach { assertFalse("$symptom $it", it in plan) }
+        }
+    }
+
+    @Test
+    fun emptyScanAndBrowserOfferCloudflareFirst() {
+        val scan = HelpPlanner.fixes(HelpSymptom.ScanZero, HelpFacts(cloudflareOffer = true))
+        assertEquals(HelpFix.YoutubeViaCloudflare, scan.first())
+        val down = HelpPlanner.fixes(HelpSymptom.YoutubeDown, HelpFacts(cloudflareOffer = true, discordCheckOn = true))
+        assertTrue(down.indexOf(HelpFix.YoutubeViaCloudflare) < down.indexOf(HelpFix.DiscordNotNeeded))
+        assertTrue(HelpFix.YoutubeViaCloudflare in HelpPlanner.fixes(HelpSymptom.YoutubeBrowser, HelpFacts(cloudflareOffer = true)))
+    }
+
+    @Test
+    fun telegramOnlyModeTurnsYoutubeOn() {
+        val facts = HelpFacts(bypassWanted = false, bypassRunning = false)
+        assertEquals(HelpFix.StartBypass, HelpPlanner.fixes(HelpSymptom.YoutubeDown, facts).first())
+        assertTrue("Только Telegram" in HelpPlanner.detailFor(HelpFix.StartBypass, facts).orEmpty())
+        assertFalse(HelpFix.StartBypass in HelpPlanner.fixes(HelpSymptom.TelegramNoConnect, facts))
+    }
+
+    @Test
+    fun restOfThePlanFollowsTheNewRoute() {
+        val queue = listOf(HelpFix.AllowYoutubeSites, HelpFix.DiscordNotNeeded, HelpFix.UseNextStrategy)
+        val next = HelpPlanner.replanned(queue, 1, HelpSymptom.YoutubeDown, HelpFacts(cloudflareOn = true))
+        assertEquals(listOf(HelpFix.AllowYoutubeSites, HelpFix.YoutubeUsualWay), next.take(2))
+        assertFalse(HelpFix.UseNextStrategy in next)
+        assertEquals(next.distinct(), next)
+    }
+
+    @Test
+    fun cloudflareIsOfferedOnlyWhenItCanBeTurnedOn() {
+        listOf(HelpSymptom.YoutubeDown, HelpSymptom.YoutubeSlow).forEach { symptom ->
+            assertTrue(HelpFix.YoutubeViaCloudflare in HelpPlanner.fixes(symptom, HelpFacts(cloudflareOffer = true)))
+            assertFalse(HelpFix.YoutubeViaCloudflare in HelpPlanner.fixes(symptom, HelpFacts()))
+        }
+    }
+
+    @Test
+    fun fastVideoThroughCloudflareDoesNotLeadAwayFromIt() {
+        val facts = HelpFacts(cloudflareOn = true, networkAssistantRisk = true)
+        val slow = HelpPlanner.whenVideoIsFine(HelpPlanner.fixes(HelpSymptom.YoutubeSlow, facts), HelpSymptom.YoutubeSlow, facts)
+        assertEquals(listOf(HelpFix.RestartYoutube, HelpFix.NetworkAssistant), slow)
+        val down = HelpPlanner.whenVideoIsFine(HelpPlanner.fixes(HelpSymptom.YoutubeDown, facts), HelpSymptom.YoutubeDown, facts)
+        assertTrue(down.indexOf(HelpFix.RestartYoutube) < down.indexOf(HelpFix.YoutubeUsualWay))
+        assertTrue(down.indexOf(HelpFix.YoutubeUsualWay) < down.indexOf(HelpFix.AdviceVpn))
+        assertEquals(HelpPlanner.fixes(HelpSymptom.YoutubeDown, facts).toSet(), down.toSet())
+    }
+
+    @Test
+    fun silentCloudflareAndUsualWayKeepTheirPlan() {
+        listOf(HelpFacts(cloudflareOn = true, cloudflareSilent = true), HelpFacts()).forEach { facts ->
+            val plan = HelpPlanner.fixes(HelpSymptom.YoutubeSlow, facts)
+            assertEquals(plan, HelpPlanner.whenVideoIsFine(plan, HelpSymptom.YoutubeSlow, facts))
+        }
+        assertFalse(HelpFix.ResetSettings in HelpPlanner.fixes(HelpSymptom.ScanZero, HelpFacts(cloudflareOn = true)))
+    }
+
+    @Test
+    fun missingScanIsNotAProblemForYoutubeThroughCloudflare() {
+        fun asksForScan(cloudflare: Boolean) = HelpPlanner.findings(HelpSymptom.YoutubeSlow, HelpFacts(cloudflareOn = cloudflare, hasScanForNetwork = false))
+            .any { "ещё не подбирали" in it.text }
+        assertFalse(asksForScan(true))
+        assertTrue(asksForScan(false))
+    }
+
+    @Test
+    fun slowTelegramOffersCloudflareOnlyWhenItCanBeTurnedOn() {
+        fun plan(facts: HelpFacts) = HelpPlanner.fixes(HelpSymptom.TelegramSlowMedia, facts)
+        val running = HelpFacts(bypassRunning = true, tgProxyRunning = true, cloudflareOffer = true)
+        assertEquals(HelpFix.TelegramWithCloudflare, plan(running).last())
+        assertFalse(HelpFix.TelegramWithCloudflare in plan(running.copy(cloudflareOffer = false, cloudflareOn = true)))
+        assertFalse(HelpFix.TelegramWithCloudflare in plan(running.copy(bypassWanted = false)))
+        assertFalse(HelpFix.TelegramWithCloudflare in plan(running.copy(bypassRunning = false)))
+        assertTrue(HelpFix.ReconnectCloudflare in plan(running.copy(cloudflareOffer = false, cloudflareOn = true, cloudflareSilent = true)))
+    }
+
+    @Test
+    fun noSymptomOffersCloudflareTwice() {
+        val on = HelpFacts(cloudflareOn = true, hasScanForNetwork = false)
+        val states = listOf("выключен" to HelpFacts(cloudflareOffer = true), "работает" to on, "молчит" to on.copy(cloudflareSilent = true))
+        HelpSymptom.entries.forEach { symptom ->
+            states.forEach { (name, facts) ->
+                val plan = HelpPlanner.fixes(symptom, facts)
+                println("PLAN $symptom | $name | ${plan.joinToString()}")
+                if (facts.cloudflareOn) assertTrue(symptom.name, plan.none { it in HelpPlanner.cloudflareSwitches })
+            }
+        }
+    }
+
+    @Test
+    fun huaweiAndHonorGetTheirOwnBackgroundHint() {
+        assertTrue(HelpPlanner.closesAppsItself("HONOR", isTv = false))
+        assertTrue(HelpPlanner.closesAppsItself("Huawei", isTv = false))
+        assertFalse(HelpPlanner.closesAppsItself("Samsung", isTv = false))
+        assertFalse(HelpPlanner.closesAppsItself("HUAWEI", isTv = true))
+        assertTrue("Запуск приложений" in HelpPlanner.detailFor(HelpFix.VendorAutostart, HelpFacts(closesAppsItself = true)).orEmpty())
+        assertEquals(null, HelpPlanner.detailFor(HelpFix.VendorAutostart, HelpFacts()))
     }
 }

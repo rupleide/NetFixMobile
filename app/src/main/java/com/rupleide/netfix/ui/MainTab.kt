@@ -1,5 +1,6 @@
 package com.rupleide.netfix.ui
 
+import com.rupleide.netfix.ui.newyear.newYearSnowCap
 import androidx.compose.ui.draw.drawWithCache
 import com.rupleide.netfix.core.dpibypass.launchIntentWithLeanback
 import androidx.compose.ui.draw.rotate
@@ -10,6 +11,7 @@ import androidx.compose.material.icons.filled.Download
 import com.rupleide.netfix.ui.components.Nf
 import com.rupleide.netfix.ui.components.NfTvButton
 import com.rupleide.netfix.ui.components.nfTvFocus
+import com.rupleide.netfix.ui.components.ensureSomethingToStart
 import com.rupleide.netfix.ui.components.uiShowTelegram
 import com.rupleide.netfix.ui.components.uiShowYoutube
 import com.rupleide.netfix.ui.components.safeBarsWithoutKeyboard
@@ -245,13 +247,6 @@ fun MainTab(
     val buttonProgress = rememberEntranceProgress(playEntranceAnimation, delayMillis = 90L, dampingRatio = 0.62f, stiffness = 150f)
     val cardProgress = rememberEntranceProgress(playEntranceAnimation, delayMillis = 190L, dampingRatio = 0.86f, stiffness = 160f)
     val quickButtonsProgress = rememberEntranceProgress(playEntranceAnimation, delayMillis = 250L, dampingRatio = 0.86f, stiffness = 160f)
-    val globeRevealEnabled = com.rupleide.netfix.ui.main.rememberAnimationsEnabled()
-    val globeReveal = remember { androidx.compose.animation.core.Animatable(if (globeRevealEnabled) 0f else 1f) }
-    LaunchedEffect(playEntranceAnimation) {
-        if (playEntranceAnimation && globeReveal.value < 1f) {
-            globeReveal.animateTo(1f, tween(1540, delayMillis = 80, easing = androidx.compose.animation.core.FastOutSlowInEasing))
-        }
-    }
 
     val headerAlpha = headerProgress.coerceIn(0f, 1f)
     val buttonAlpha = buttonProgress.coerceIn(0f, 1f)
@@ -262,6 +257,14 @@ fun MainTab(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { context.getSharedPreferences(context.packageName + "_preferences", Context.MODE_PRIVATE) }
+    remember { com.rupleide.netfix.ui.newyear.NewYear.load(prefs) }
+    val globeRevealEnabled = com.rupleide.netfix.ui.main.rememberAnimationsEnabled()
+    val globeReveal = remember { androidx.compose.animation.core.Animatable(if (globeRevealEnabled && !com.rupleide.netfix.ui.newyear.NewYear.on) 0f else 1f) }
+    LaunchedEffect(playEntranceAnimation) {
+        if (playEntranceAnimation && globeReveal.value < 1f) {
+            globeReveal.animateTo(1f, tween(1540, delayMillis = 80, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+        }
+    }
     var telegramProxyEnabledByUser by remember { mutableStateOf(prefs.getBoolean("telegram_proxy_enabled_by_user", true)) }
     var wantsYoutubeBypass by remember { mutableStateOf(prefs.getBoolean("wants_youtube_bypass", true)) }
     var showTelegramTile by remember { mutableStateOf(prefs.uiShowTelegram()) }
@@ -352,6 +355,7 @@ fun MainTab(
     val maxButtonSize = if (isLandscape) 200.dp else 280.dp
 
     val tvSingleFocus = com.rupleide.netfix.ui.components.LocalIsTv.current
+    LaunchedEffect(Unit) { com.rupleide.netfix.core.dpibypass.WarpBackup.refresh(context) }
     LaunchedEffect(Unit) {
         repeat(if (tvSingleFocus) 1 else 8) { index ->
             try {
@@ -606,6 +610,7 @@ fun MainTab(
     }
 
     fun handleNormalStart() {
+        prefs.ensureSomethingToStart()
         prefs.edit()
             .putBoolean("wants_youtube_bypass", prefs.uiShowYoutube())
             .putBoolean("telegram_proxy_enabled_by_user", prefs.uiShowTelegram())
@@ -720,6 +725,10 @@ fun MainTab(
         label = "auraAlpha"
     )
     val auraClock = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(prefs) {
+        com.rupleide.netfix.ui.newyear.NewYear.load(prefs)
+        onPauseOrDispose { }
+    }
 
     val onOrbClick: () -> Unit = {
         connectionHaptics(NetFixHaptic.Tap)
@@ -1024,7 +1033,7 @@ fun MainTab(
                     append("$latencyMs мс")
                 }
             }
-            val tgSubtitle = if (tgEnabled) "Прокси работает" else "Сначала включите обход"
+            val tgSubtitle = if (tgEnabled) "Прокси работает" else "Обход выключен"
             val ytMode = prefs.getString("youtube_mode", "official") ?: "official"
             val ytTitle = if (ytMode == "smarttube") "SmartTube" else youtubeClientLabel
             val ytSubtitle = when {
@@ -1034,7 +1043,7 @@ fun MainTab(
                 ytMode == "smarttube" && !smartTubeInstalled -> "Нажмите, чтобы установить"
                 ytMode != "smarttube" && noDpiTubeMissing -> "Нажмите, чтобы установить"
                 ytEnabled -> "Готов к запуску"
-                else -> "Сначала включите обход"
+                else -> "Обход выключен"
             }
             Row(
                 modifier = Modifier
@@ -1140,6 +1149,7 @@ fun MainTab(
                         latencyMs = latencyMs,
                         strategyName = StrategyTestManager.nameForNetwork(context, networkKind),
                         networkName = networkKind?.shortName,
+                        backup = com.rupleide.netfix.core.dpibypass.WarpBackup.state,
                         onStrategyClick = { com.rupleide.netfix.data.onNavigateToTab?.invoke(2) },
                         hazeState = null
                     )
@@ -1155,7 +1165,7 @@ fun MainTab(
                 closeLabel = "Закрыть"
             ) { entry ->
                 Text(
-                    text = "Вы прошли полное сканирование, и по его результатам YouTube у вас должен работать. Хотите сначала проверить его? NetFix включит обход и откроет YouTube. Когда вернётесь, ответьте, заработал ли он. Если нет, NetFix сам скачает SmartTube.",
+                    text = "По проверке YouTube должен работать. NetFix включит обход и откроет его. Когда вернётесь, ответьте, идёт ли видео. Если нет, NetFix скачает SmartTube.",
                     color = Nf.TextSub,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -1311,7 +1321,7 @@ fun MainTab(
             ) { entry ->
                 Text(
                     text = (if (clientOfferMissing) "Официального YouTube на этом ТВ нет. " else "") + if (offerStep == TvClientLadder.NODPITUBE) {
-                        "NoDpiTube это тот же SmartTube со своим обходом блокировок. Помогает, когда видео не идёт даже через NetFix. NetFix скачает его, а установить нужно будет одним нажатием."
+                        "Это SmartTube со своим обходом, помогает, когда видео не идёт через NetFix. NetFix скачает его, вам останется нажать «Установить»."
                     } else {
                         "SmartTube легче официального YouTube и лучше работает на ТВ, без рекламы. NetFix скачает его, а установить нужно будет одним нажатием."
                     },
@@ -1350,7 +1360,7 @@ fun MainTab(
                 closeLabel = "Понятно"
             ) { entry ->
                 Text(
-                    text = "Не помог ни YouTube, ни SmartTube, ни NoDpiTube. Откройте «Информация» → «?» и выберите «YouTube не открывается»: помощник проверит сеть и подскажет, что делать.",
+                    text = "Откройте «Информация», «Помощник» и выберите «YouTube на ТВ не работает».",
                     color = Nf.TextSub,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -1380,6 +1390,7 @@ fun MainTab(
                         latencyMs = latencyMs,
                         strategyName = StrategyTestManager.nameForNetwork(context, networkKind),
                         networkName = networkKind?.shortName,
+                        backup = com.rupleide.netfix.core.dpibypass.WarpBackup.state,
                         onStrategyClick = { com.rupleide.netfix.data.onNavigateToTab?.invoke(2) },
                         hazeState = null
                     )
@@ -1682,15 +1693,17 @@ fun MainTab(
                             textAlign = TextAlign.Center,
                             style = androidx.compose.ui.text.TextStyle(shadow = headerTextShadow)
                         )
-                        Text(
-                            text = "Одна кнопка настроит и запустит всё необходимое",
-                            fontFamily = com.rupleide.netfix.ui.theme.NetFixFonts.Manrope,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFFA1A1AA),
-                            textAlign = TextAlign.Center,
-                            style = androidx.compose.ui.text.TextStyle(shadow = headerTextShadow)
-                        )
+                        if (androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.2f) {
+                            Text(
+                                text = "Одна кнопка настроит и запустит всё необходимое",
+                                fontFamily = com.rupleide.netfix.ui.theme.NetFixFonts.Manrope,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFFA1A1AA),
+                                textAlign = TextAlign.Center,
+                                style = androidx.compose.ui.text.TextStyle(shadow = headerTextShadow)
+                            )
+                        }
 
                     }
                 }
@@ -1753,14 +1766,16 @@ fun MainTab(
                     latencyMs = latencyMs,
                     strategyName = StrategyTestManager.nameForNetwork(context, networkKind),
                         networkName = networkKind?.shortName,
+                        backup = com.rupleide.netfix.core.dpibypass.WarpBackup.state,
                     onStrategyClick = { com.rupleide.netfix.data.onNavigateToTab?.invoke(2) },
                     hazeState = glassHazeState,
                     modifier = Modifier.graphicsLayer {
                         alpha = latencyCardEntrance
+                        if (com.rupleide.netfix.ui.newyear.NewYear.on) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                         val entranceScale = 0.95f + 0.05f * latencyCardEntrance
                         scaleX = entranceScale
                         scaleY = entranceScale
-                    }
+                    }.then(Modifier.newYearSnowCap(20.dp))
                 )
 
                     val tgButtonEnabled = isRunning
@@ -1839,6 +1854,7 @@ fun MainTab(
                         .fillMaxWidth()
                         .graphicsLayer {
                             alpha = quickCardsEntrance
+                            if (com.rupleide.netfix.ui.newyear.NewYear.on) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                             val entranceScale = 0.95f + 0.05f * quickCardsEntrance
                             scaleX = entranceScale
                             scaleY = entranceScale
@@ -1849,6 +1865,7 @@ fun MainTab(
                             Box(
                                 modifier = Modifier
                                     .then(if (showYoutubeTile) Modifier.weight(1f) else Modifier.fillMaxWidth())
+                                    .newYearSnowCap(20.dp)
                                     .netFixGlassQuickCard(glassHazeState, tgHighlighted)
                                     .focusProperties { down = navBarFocusRequester }
                                     .clickable(
@@ -1899,6 +1916,7 @@ fun MainTab(
                             Box(
                                 modifier = Modifier
                                     .then(if (showTelegramTile) Modifier.weight(1f) else Modifier.fillMaxWidth())
+                                    .newYearSnowCap(20.dp, seed = 1)
                                     .netFixGlassQuickCard(glassHazeState, ytHighlighted)
                                     .focusProperties { down = navBarFocusRequester }
                                     .clickable(
@@ -2013,6 +2031,8 @@ fun MainTab(
         }
     )
 
+
+        com.rupleide.netfix.ui.newyear.NewYearSky(garland = !isLandscape && !tvMode, clock = auraClock, modifier = Modifier.fillMaxSize())
     }
 
     val unloadWantsYt = prefs.getBoolean("wants_youtube_bypass", true)
@@ -2029,9 +2049,9 @@ fun MainTab(
         onDismissRequest = { showUnloadDialog = false },
         selectedKey = unloadCurrentMode,
         options = listOf(
-            UnloadOption(key = "both", label = "Telegram и YouTube", subtitle = "Обход для мессенджера и стриминга"),
-            UnloadOption(key = "telegram", label = "Только Telegram", subtitle = "Только MTProto-прокси, без VPN"),
-            UnloadOption(key = "youtube", label = "Только YouTube", subtitle = "Только VPN-тоннель, без прокси")
+            UnloadOption(key = "both", label = "Telegram и YouTube", subtitle = "Откроет всё сразу, вместе с Discord"),
+            UnloadOption(key = "telegram", label = "Только Telegram", subtitle = "Без VPN, работает один прокси"),
+            UnloadOption(key = "youtube", label = "Только YouTube", subtitle = "Вместе с Discord, без прокси Telegram")
         ),
         onOptionSelected = { key ->
             showUnloadDialog = false

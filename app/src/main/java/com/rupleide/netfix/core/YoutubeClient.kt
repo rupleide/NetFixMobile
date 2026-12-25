@@ -5,8 +5,10 @@ import android.content.Intent
 import android.net.Uri
 import com.rupleide.netfix.core.dpibypass.AppListMode
 import com.rupleide.netfix.core.dpibypass.appListMode
+import com.rupleide.netfix.core.dpibypass.excludedApps
 import com.rupleide.netfix.core.dpibypass.getPreferences
 import com.rupleide.netfix.core.dpibypass.selectedAppsWithDefaults
+import com.rupleide.netfix.core.dpibypass.setExcludedApps
 
 data class YoutubeClientApp(val packageName: String, val label: String)
 
@@ -36,7 +38,7 @@ object YoutubeClient {
     )
     private const val OFFICIAL_TV = "com.google.android.youtube.tv"
 
-    private val knownClients = listOf(
+    internal val knownClients = listOf(
         OFFICIAL,
         NODPITUBE,
         "$NODPITUBE.beta",
@@ -54,7 +56,8 @@ object YoutubeClient {
         "InfinityLoop1309.NewPipeEnhanced",
         "com.libretube",
         "com.github.libretube",
-        "com.futo.platformplayer"
+        "com.futo.platformplayer",
+        "io.gh.reisxd.tizentube.cobalt"
     )
 
     private fun installed(context: Context, packageName: String): Boolean = try {
@@ -94,6 +97,12 @@ object YoutubeClient {
     fun includeInBypass(context: Context, packageName: String): Boolean {
         if (packageName == OFFICIAL || packageName in noDpiTubePackages) return false
         val prefs = context.getPreferences()
+        if (prefs.appListMode() == AppListMode.AllExceptSelected) {
+            val excluded = prefs.excludedApps()
+            if (packageName !in excluded) return false
+            prefs.setExcludedApps(excluded - packageName)
+            return true
+        }
         if (prefs.appListMode() != AppListMode.SelectedAppsOnly) return false
         val selected = prefs.selectedAppsWithDefaults()
         if (packageName in selected) return false

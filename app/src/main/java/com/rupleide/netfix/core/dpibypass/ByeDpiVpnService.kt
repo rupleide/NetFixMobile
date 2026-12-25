@@ -38,7 +38,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 class ByeDpiVpnService : LifecycleVpnService() {
-    private val byeDpiProxy = ByeDpiProxy()
+    private var byeDpiProxy = ByeDpiProxy(PROXY_HOLDER)
+    private var lastStartId = 0
     private var proxyJob: Job? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var activeProxyPort: Int?
@@ -67,6 +68,11 @@ class ByeDpiVpnService : LifecycleVpnService() {
         private const val PROXY_RESTART_ATTEMPTS = 3
         private const val PROXY_RESTART_DELAY_MS = 1_000L
         private const val PROXY_STABLE_MS = 10_000L
+        private const val PROXY_HOLDER = "обход"
+        private const val RESTART_ATTEMPTS = 2
+        private const val RESTART_RETRY_DELAY_MS = 1_000L
+        private const val TUNNEL_STOP_TIMEOUT_MS = 4_000L
+        private const val TUNNEL_DESTROY_WAIT_MS = 1_000L
         private const val CLOUDFLARE_PERIODIC_CHECK_MS = 45L * 60 * 1000
         private const val NOTIFICATION_CHANNEL_ID: String = NETFIX_NOTIFICATION_CHANNEL_ID
         private var status: ServiceStatus = ServiceStatus.Disconnected
@@ -98,30 +104,48 @@ class ByeDpiVpnService : LifecycleVpnService() {
             .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
-            private var lastNetwork: android.net.Network? = null
+            private val tracker = NetworkChangeTracker<android.net.Network>()
+
+            private fun restartAfterLoss(): Boolean =
+                CompatibilityManager.restartAfterNetworkLossEnabled(getPreferences())
+
+            private fun mainOnly(): Boolean = CompatibilityManager.restartOnMainNetworkEnabled(getPreferences())
+
+            private fun rankOf(network: android.net.Network): Int {
+                val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return 0
+                return when {
+                    capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> 2
+                    capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 1
+                    else -> 0
+                }
+            }
+
+            private fun scheduleRestart() {
+                networkRestartJob?.cancel()
+                networkRestartJob = lifecycleScope.launch {
+                    delay(NETWORK_SETTLE_MS)
+                    if (!isRunning) return@launch
+                    Log.i(TAG, "Сеть сменилась: перезапускаю обход")
+                    proxyFailures = 0
+                    mutex.withLock { restartProxyAndTunnel() }
+                    checkCloudflareFreeze()
+                }
+            }
+
             override fun onAvailable(network: android.net.Network) {
                 super.onAvailable(network)
                 val isVpnNetwork = connectivityManager.getNetworkCapabilities(network)
                     ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
                 if (isVpnNetwork) return
-                if (lastNetwork != null && lastNetwork != network && isRunning) {
-                    networkRestartJob?.cancel()
-                    networkRestartJob = lifecycleScope.launch {
-                        delay(NETWORK_SETTLE_MS)
-                        if (!isRunning) return@launch
-                        Log.i(TAG, "Сеть сменилась: перезапускаю обход")
-                        proxyFailures = 0
-                        mutex.withLock { restartProxyAndTunnel() }
-                        checkCloudflareFreeze()
-                    }
-                }
-                lastNetwork = network
+                val mainChanged = tracker.mainChangedOnAvailable(network, rankOf(network))
+                val anyChanged = tracker.onAvailable(network, restartAfterLoss())
+                if ((if (mainOnly()) mainChanged else anyChanged) && isRunning) scheduleRestart()
             }
             override fun onLost(network: android.net.Network) {
                 super.onLost(network)
-                if (network == lastNetwork) {
-                    lastNetwork = null
-                }
+                val mainChanged = tracker.mainChangedOnLost(network)
+                val anyChanged = tracker.onLost(network, restartAfterLoss())
+                if ((if (mainOnly()) mainChanged else anyChanged) && isRunning) scheduleRestart()
             }
         }
         networkCallback = callback
@@ -140,12 +164,15 @@ class ByeDpiVpnService : LifecycleVpnService() {
                 connectivityManager.unregisterNetworkCallback(it)
             } catch (_: Exception) {}
         }
-        tunFd?.close()
+        if (isRunning) recordStop("Android остановил службу")
+        WarpBackup.release()
+        if (cleanRestart()) releaseOnDestroy() else tunFd?.close()
         releaseWakeLock()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        lastStartId = startId
 
         startForeground()
 
@@ -204,6 +231,15 @@ class ByeDpiVpnService : LifecycleVpnService() {
                 START_NOT_STICKY
             }
 
+            QualityWatch.SWITCH_ACTION -> {
+                QualityWatch.clearNotification(this)
+                val strategy = intent.getStringExtra(QualityWatch.EXTRA_STRATEGY)
+                val kind = NetworkKind.values().firstOrNull { it.name == intent.getStringExtra(QualityWatch.EXTRA_KIND) }
+                if (strategy != null && kind != null) switchStrategyTo(kind, strategy)
+                if (!isRunning) lifecycleScope.launch { stop() }
+                START_NOT_STICKY
+            }
+
             SERVICE_INTERFACE -> {
                 Log.i(TAG, "Started by Android")
 
@@ -235,7 +271,7 @@ class ByeDpiVpnService : LifecycleVpnService() {
             .edit()
             .putBoolean("service_enabled", false)
             .apply()
-        lifecycleScope.launch { stop() }
+        lifecycleScope.launch { stop("VPN забрало другое приложение или он отключён в настройках Android") }
     }
 
     private fun switchStrategyForCurrentNetwork() {
@@ -253,6 +289,11 @@ class ByeDpiVpnService : LifecycleVpnService() {
         val notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.cancel(PAUSE_NOTIFICATION_ID)
         com.rupleide.netfix.core.tgproxy.TgProxyReminder.clearVpnReplaced(this)
+
+        if (cleanRestart()) {
+            startCleanly()
+            return
+        }
 
         if (status == ServiceStatus.Connected) {
             Log.w(TAG, "VPN already connected")
@@ -277,13 +318,132 @@ class ByeDpiVpnService : LifecycleVpnService() {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start VPN", e)
             updateStatus(ServiceStatus.Failed)
-            stop()
+            stop("запуск не удался: ${e.message}")
+        }
+    }
+
+    private fun cleanRestart(): Boolean = CompatibilityManager.cleanRestartEnabled(getPreferences())
+
+    private suspend fun startCleanly() {
+        var failure: Exception? = null
+        var startedNow = false
+        mutex.withLock {
+            if (isRunning) {
+                Log.w(TAG, "VPN already connected")
+                updateStatus(ServiceStatus.Connected)
+                return@withLock
+            }
+            try {
+                check(releaseResources()) { "Старый туннель не остановился" }
+                switchStrategyForCurrentNetwork()
+                startProxy()
+                startTun2Socks()
+                updateStatus(ServiceStatus.Connected)
+                startedNow = true
+                if (!getPreferences().getBoolean("econom_mode", false)) {
+                    com.rupleide.netfix.service.WatchdogWorker.schedulePeriodicWork(this)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to start VPN", e)
+                releaseResources()
+                updateStatus(ServiceStatus.Failed)
+                failure = e
+            }
+        }
+        failure?.let { stop("запуск не удался: ${it.message}") }
+        if (startedNow) checkCloudflareFreeze()
+    }
+
+    private suspend fun stopCleanly(reason: String) {
+        val stopId = lastStartId
+        mutex.withLock {
+            com.rupleide.netfix.service.WatchdogWorker.cancelPeriodicWork(this)
+            releaseResources()
+            recordStop(reason)
+            updateStatus(ServiceStatus.Disconnected)
+        }
+        if (stopSelfResult(stopId)) {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        } else {
+            Log.i(TAG, "После остановки пришла новая команда, служба остаётся")
+        }
+    }
+
+    private suspend fun releaseResources(): Boolean = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+        proxyJob?.let { job ->
+            if (!stopUntilFinished(job) { byeDpiProxy.requestStop() }) {
+                Log.e(TAG, "Ядро не остановилось за ${PROXY_STOP_TIMEOUT_MS} мс")
+            }
+        }
+        proxyJob = null
+        SecureDnsRelay.stop()
+        val tunnelStopped = stopNativeTunnel(TUNNEL_STOP_TIMEOUT_MS)
+        if (!tunnelStopped) Log.e(TAG, "Туннель не остановился за $TUNNEL_STOP_TIMEOUT_MS мс")
+        closeTunnelDescriptor()
+        tunnelStopped
+    }
+
+    private fun stopNativeTunnel(timeoutMs: Long): Boolean {
+        val worker = Thread({
+            try {
+                TProxyService.TProxyStopService()
+            } catch (e: Throwable) {
+                Log.w(TAG, "Failed to stop TProxyService: ${e.message}")
+            }
+        }, "TunnelStop").apply { isDaemon = true }
+        worker.start()
+        worker.join(timeoutMs)
+        return !worker.isAlive
+    }
+
+    private fun closeTunnelDescriptor() {
+        try {
+            tunFd?.close()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to close tunFd", e)
+        } finally {
+            tunFd = null
+        }
+    }
+
+    private fun releaseOnDestroy() {
+        byeDpiProxy.stopInBackground()
+        SecureDnsRelay.stop()
+        stopNativeTunnel(TUNNEL_DESTROY_WAIT_MS)
+        closeTunnelDescriptor()
+        if (isRunning) {
+            updateStatus(ServiceStatus.Disconnected)
+        }
+    }
+
+    private fun recordStop(reason: String) {
+        if (status == ServiceStatus.Disconnected) return
+        BypassStopLog.stopped(this, reason)
+        Log.i(TAG, "Обход остановлен: $reason")
+    }
+
+    private var qualityWatchJob: kotlinx.coroutines.Job? = null
+
+    private fun switchStrategyTo(kind: NetworkKind, strategy: String) {
+        StrategyTestManager.ensureLoaded(applicationContext)
+        StrategyTestManager.chooseConfigFor(applicationContext, kind, strategy)
+    }
+
+    private fun startQualityWatch() {
+        qualityWatchJob?.cancel()
+        if (!QualityWatch.enabled(this)) return
+        qualityWatchJob = lifecycleScope.launch(Dispatchers.Default) {
+            QualityWatch.run(applicationContext, { isRunning }, { activeProxyPort }, ::switchStrategyTo)
         }
     }
 
     private var cloudflareCheckJob: kotlinx.coroutines.Job? = null
 
     private fun checkCloudflareFreeze() {
+        startQualityWatch()
         if (!CloudflareUnfreeze.isEnabled(this)) return
         cloudflareCheckJob?.cancel()
         cloudflareCheckJob = lifecycleScope.launch(Dispatchers.IO) {
@@ -334,10 +494,18 @@ class ByeDpiVpnService : LifecycleVpnService() {
     private suspend fun pause() {
         Log.i(TAG, "Pausing")
 
+        WarpBackup.release()
         releaseWakeLock()
         com.rupleide.netfix.service.WatchdogWorker.cancelPeriodicWork(this)
 
-        if (status == ServiceStatus.Connected) {
+        if (cleanRestart()) {
+            mutex.withLock {
+                releaseResources()
+                recordStop("пауза")
+                updateStatus(ServiceStatus.Disconnected)
+            }
+        } else if (status == ServiceStatus.Connected) {
+            recordStop("пауза")
             mutex.withLock {
                 try {
                     withContext(Dispatchers.IO) {
@@ -350,7 +518,7 @@ class ByeDpiVpnService : LifecycleVpnService() {
             }
         }
 
-        updateStatus(ServiceStatus.Disconnected)
+        if (!cleanRestart()) updateStatus(ServiceStatus.Disconnected)
 
         val pausedNotification = createPauseNotification(
             this,
@@ -364,10 +532,15 @@ class ByeDpiVpnService : LifecycleVpnService() {
         notificationManager.notify(FOREGROUND_SERVICE_ID, pausedNotification)
     }
 
-    private suspend fun stop() {
+    private suspend fun stop(reason: String = "выключен командой NetFix") {
         Log.i(TAG, "Stopping")
 
         releaseWakeLock()
+        if (cleanRestart()) {
+            stopCleanly(reason)
+            return
+        }
+        recordStop(reason)
         com.rupleide.netfix.service.WatchdogWorker.cancelPeriodicWork(this)
 
         if (status != ServiceStatus.Connected) {
@@ -404,6 +577,10 @@ class ByeDpiVpnService : LifecycleVpnService() {
             throw IllegalStateException("Proxy fields not null")
         }
 
+        val clean = cleanRestart()
+        if (clean || !byeDpiProxy.canStart) byeDpiProxy = ByeDpiProxy(PROXY_HOLDER)
+        val proxy = byeDpiProxy
+
         val preferences = getByeDpiPreferences()
         val (proxyIp, configuredPort) = getPreferences().getProxyIpAndPort()
         val requestedPort = configuredPort.toIntOrNull() ?: ProxyPortResolver.DEFAULT_PROXY_PORT
@@ -424,23 +601,32 @@ class ByeDpiVpnService : LifecycleVpnService() {
             is ByeDpiProxyCmdPreferences -> preferences.args
             is ByeDpiProxyUIPreferences -> preferences.uiargs
         }
+        val sitePlan = SiteList.plan(getPreferences(), strategyArgs.toList())
+        val launchPreferences = if (sitePlan.strategy == strategyArgs.toList()) preferences
+            else ByeDpiProxyCmdPreferences(sitePlan.strategy.toTypedArray())
+        if (sitePlan.unsupported) Log.w(TAG, "Список сайтов не применён: способ записан непривычно")
         val fastFailArgs = VideoFastFail.extraArgs(this, strategyArgs)
         if (fastFailArgs.isNotEmpty()) Log.i(TAG, "Video fast fail: ${fastFailArgs.joinToString(" ")}")
         val videoSupportArgs = VideoCascade.extraArgs(this, strategyArgs, fastFailArgs)
-        val videoCascadeArgs = VideoCascade.leadingArgs(this)
+        val videoCascadeArgs = LeadingGroups.args(this, strategyArgs.toList())
         if (videoCascadeArgs.isNotEmpty() || videoSupportArgs.isNotEmpty()) {
             Log.i(TAG, "Video cascade: ${(videoCascadeArgs + videoSupportArgs).joinToString(" ")}")
         }
         val noQuicArgs = VideoNoQuic.args(this)
         if (noQuicArgs.isNotEmpty()) Log.i(TAG, "Видео без QUIC")
+        val warpPort = WarpBackup.routePort(this)
+        val warpArgs = WarpRoute.leadingArgs(warpPort)
+        val warpExtraArgs = WarpRoute.extraArgs(warpPort, noQuicArgs)
+        if (warpPort != null) Log.i(TAG, "YouTube через Cloudflare, порт $warpPort")
+        if (PlainStrategy.active(this)) Log.i(TAG, "Только мой способ: добавки NetFix выключены")
 
         val startedAt = android.os.SystemClock.elapsedRealtime()
         proxyJob = lifecycleScope.launch(Dispatchers.IO) {
-            val code = byeDpiProxy.startProxyTakingOver(preferences, resolvedPort, unfreezeArgs + secureDnsArgs + fastFailArgs + videoSupportArgs + noQuicArgs, passthroughArgs + videoCascadeArgs)
+            val code = proxy.startProxyTakingOver(launchPreferences, resolvedPort, unfreezeArgs + secureDnsArgs + fastFailArgs + videoSupportArgs + noQuicArgs + warpExtraArgs, sitePlan.leadingArgs(passthroughArgs, warpArgs + videoCascadeArgs), cleanTakeover = clean)
 
             delay(500)
 
-            if (code != 0) {
+            if (code != 0 || clean) {
                 if (proxyJob !== coroutineContext[Job]) {
                     Log.w(TAG, "Proxy stopped with code $code after restart, ignoring the old run")
                     return@launch
@@ -457,6 +643,22 @@ class ByeDpiVpnService : LifecycleVpnService() {
                     return@launch
                 }
                 Log.e(TAG, "Proxy stopped with code $code")
+                if (clean) {
+                    val finishedJob = coroutineContext[Job]
+                    lifecycleScope.launch {
+                        val stillCurrent = mutex.withLock {
+                            (proxyJob === finishedJob).also { current ->
+                                if (current) {
+                                    releaseResources()
+                                    updateStatus(ServiceStatus.Failed)
+                                }
+                            }
+                        }
+                        if (stillCurrent) stop("ядро остановилось, код $code")
+                    }
+                    return@launch
+                }
+                recordStop("ядро остановилось, код $code")
                 updateStatus(ServiceStatus.Failed)
                 stopTun2Socks()
                 stopSelf()
@@ -466,7 +668,35 @@ class ByeDpiVpnService : LifecycleVpnService() {
         Log.i(TAG, "Proxy started")
     }
 
+    private suspend fun restartCleanly() {
+        if (!isRunning) return
+        var lastError: Exception? = null
+        repeat(RESTART_ATTEMPTS) { attempt ->
+            if (attempt > 0) delay(RESTART_RETRY_DELAY_MS)
+            try {
+                check(releaseResources()) { "Старый туннель не остановился" }
+                switchStrategyForCurrentNetwork()
+                startProxy()
+                startTun2Socks()
+                return
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Перезапуск обхода не удался, попытка ${attempt + 1}", e)
+                lastError = e
+            }
+        }
+        releaseResources()
+        updateStatus(ServiceStatus.Failed)
+        val reason = "перезапуск не удался: ${lastError?.message}"
+        lifecycleScope.launch { stop(reason) }
+    }
+
     private suspend fun restartProxyAndTunnel() {
+        if (cleanRestart()) {
+            restartCleanly()
+            return
+        }
         try {
             switchStrategyForCurrentNetwork()
             stopProxy()
@@ -607,6 +837,7 @@ class ByeDpiVpnService : LifecycleVpnService() {
     private fun updateStatus(newStatus: ServiceStatus) {
         Log.d(TAG, "VPN status changed from $status to $newStatus")
 
+        if (newStatus == ServiceStatus.Connected && status != newStatus) BypassStopLog.started(this)
         status = newStatus
 
         setStatus(
@@ -729,6 +960,15 @@ class ByeDpiVpnService : LifecycleVpnService() {
                     try {
                         builder.addDisallowedApplication(packageName)
                     } catch (_: Exception) {
+                    }
+                }
+            }
+            AppListMode.AllExceptSelected -> {
+                for (packageName in preferences.appsOutsideVpn() + applicationContext.packageName) {
+                    try {
+                        builder.addDisallowedApplication(packageName)
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        Log.d(TAG, "Исключённого приложения $packageName нет на устройстве")
                     }
                 }
             }

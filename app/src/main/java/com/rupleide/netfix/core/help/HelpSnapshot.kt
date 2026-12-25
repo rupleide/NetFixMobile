@@ -5,6 +5,7 @@ import com.rupleide.netfix.core.compat.CompatFeature
 import com.rupleide.netfix.core.compat.CompatibilityManager
 
 object HelpSnapshot {
+    private const val FULL_CAPTURE_KEY = "byedpi_cmd_args"
     private const val LEGACY_COMPAT_PROFILE_KEY = "compat_profile"
     private const val SLOT_KEYS_SUFFIX = "|keys"
     private const val SLOT_VALUE_INFIX = "|v|"
@@ -18,7 +19,13 @@ object HelpSnapshot {
         "selected_apps",
         "apps_defaults_version",
         "applist_type",
+        com.rupleide.netfix.core.dpibypass.AI_APPS_REMOVED_KEY,
+        com.rupleide.netfix.core.dpibypass.EXCLUDED_APPS_KEY,
+        com.rupleide.netfix.core.dpibypass.SiteList.KEY,
+        com.rupleide.netfix.core.dpibypass.SiteList.MODE_KEY,
         "scan_check_discord",
+        "wants_youtube_bypass",
+        "ui_show_youtube",
         "tgproxy_cf_enabled",
         "tgproxy_cf_priority",
         "tgproxy_cf_pinned_domain",
@@ -32,8 +39,12 @@ object HelpSnapshot {
         CompatibilityManager.KEY_TUNNEL_DNS_CUSTOM,
         CompatibilityManager.KEY_TUNNEL_DNS_NAME,
         LEGACY_COMPAT_PROFILE_KEY,
-        com.rupleide.netfix.core.dpibypass.VideoNoQuic.KEY
+        com.rupleide.netfix.core.dpibypass.VideoNoQuic.KEY,
+        com.rupleide.netfix.core.dpibypass.WarpBackup.KEY_ON,
+        com.rupleide.netfix.core.dpibypass.PlainStrategy.KEY
     ) + CompatFeature.entries.map { it.storageKey } + com.rupleide.netfix.core.dpibypass.CloudflareUnfreeze.KEY_RECORDS
+
+    private val videoPrefixes = listOf("video_group_", "quic_route_", com.rupleide.netfix.core.dpibypass.VideoCascade.KEY_USER_OFF)
 
     val TG_PROXY_KEYS: Set<String> = setOf(
         "tgproxy_cf_enabled",
@@ -46,16 +57,25 @@ object HelpSnapshot {
         CompatFeature.FreeProxyPort.storageKey,
         CompatFeature.TgProxyDefaultDc.storageKey,
         CompatFeature.TgProxyCfFront.storageKey,
-        CompatFeature.TgProxyCfPlain.storageKey
+        CompatFeature.TgProxyCfPlain.storageKey,
+        CompatFeature.TgEarlyRetry.storageKey,
+        CompatFeature.TgFasterFallback.storageKey
     )
 
-    fun capture(source: SharedPreferences, keys: Collection<String> = NETWORK_KEYS): Map<String, Any?> {
+    private fun networkKeys(source: SharedPreferences): Collection<String> =
+        NETWORK_KEYS + videoKeys(source)
+
+    private fun videoKeys(source: SharedPreferences): Set<String> =
+        source.all.keys.filter { key -> videoPrefixes.any { key.startsWith(it) } }.toSet()
+
+    fun capture(source: SharedPreferences, keys: Collection<String> = networkKeys(source)): Map<String, Any?> {
         val all = source.all
         return keys.associateWith { key -> if (all.containsKey(key)) copyValue(all[key]) else null }
     }
 
     fun restore(target: SharedPreferences, captured: Map<String, Any?>) {
         val editor = target.edit()
+        if (captured.containsKey(FULL_CAPTURE_KEY)) (videoKeys(target) - captured.keys).forEach { editor.remove(it) }
         captured.forEach { (key, value) -> putValue(editor, key, value) }
         editor.apply()
     }

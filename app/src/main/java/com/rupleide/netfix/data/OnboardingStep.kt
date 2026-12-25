@@ -5,6 +5,7 @@ sealed class OnboardingStep {
     object DeviceType : OnboardingStep()
     object TelegramProxyQuestion : OnboardingStep()
     object YoutubeBypassQuestion : OnboardingStep()
+    object TvMethodQuestion : OnboardingStep()
     object StrategyTestingExisting : OnboardingStep()
     object StrategyTestingRunning : OnboardingStep()
     object StrategyTestingResult : OnboardingStep()

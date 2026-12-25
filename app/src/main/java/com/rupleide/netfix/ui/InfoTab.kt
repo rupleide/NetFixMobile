@@ -1,6 +1,7 @@
 package com.rupleide.netfix.ui
 
 import androidx.compose.foundation.layout.ColumnScope
+import com.rupleide.netfix.ui.components.nfCardGlow
 import com.rupleide.netfix.ui.components.LocalIsTv
 import com.rupleide.netfix.ui.components.NfTvTwoPane
 import com.rupleide.netfix.ui.components.nfTvFocus
@@ -66,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
+import com.rupleide.netfix.ui.components.requestFocusSafe
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -183,6 +185,8 @@ fun InfoTab(
         }
         showHelp = true
     }
+    val supportRowFocus = remember { FocusRequester() }
+    val onTv = LocalIsTv.current
     LaunchedEffect(com.rupleide.netfix.data.whatsNewRequestGlobal) {
         val request = com.rupleide.netfix.data.whatsNewRequestGlobal ?: return@LaunchedEffect
         expandedId = "whatsnew"
@@ -197,11 +201,13 @@ fun InfoTab(
             highlightedNewId = null
         }
     }
+    val isTvLayout = com.rupleide.netfix.ui.components.LocalIsTv.current
     val openWhatsNewTarget: (com.rupleide.netfix.core.whatsnew.WhatsNewItem) -> Unit = { item ->
         com.rupleide.netfix.data.requestSettingHighlight(
             when (item.target) {
                 com.rupleide.netfix.core.whatsnew.WhatsNewTarget.SettingsLaunch,
                 com.rupleide.netfix.core.whatsnew.WhatsNewTarget.SettingsDns,
+                com.rupleide.netfix.core.whatsnew.WhatsNewTarget.SettingsLook,
                 com.rupleide.netfix.core.whatsnew.WhatsNewTarget.SettingsCompat,
                 com.rupleide.netfix.core.whatsnew.WhatsNewTarget.TelegramTab -> com.rupleide.netfix.core.whatsnew.WhatsNew.settingRowFor(item.id)
                 else -> null
@@ -211,9 +217,21 @@ fun InfoTab(
             com.rupleide.netfix.core.whatsnew.WhatsNewTarget.Help -> showHelp = true
             com.rupleide.netfix.core.whatsnew.WhatsNewTarget.YoutubeTab -> com.rupleide.netfix.data.onNavigateToTab?.invoke(2)
             com.rupleide.netfix.core.whatsnew.WhatsNewTarget.TelegramTab -> com.rupleide.netfix.data.onNavigateToTab?.invoke(1)
-            com.rupleide.netfix.core.whatsnew.WhatsNewTarget.SettingsLaunch -> com.rupleide.netfix.data.settingsSectionRequestGlobal = 0
-            com.rupleide.netfix.core.whatsnew.WhatsNewTarget.SettingsDns -> com.rupleide.netfix.data.settingsSectionRequestGlobal = 4
+            com.rupleide.netfix.core.whatsnew.WhatsNewTarget.SettingsLaunch -> {
+                val movedToYoutube = item.id == com.rupleide.netfix.core.whatsnew.WhatsNewIds.DISCORD ||
+                    item.id == com.rupleide.netfix.core.whatsnew.WhatsNewIds.YOUTUBE_APP ||
+                    item.id == com.rupleide.netfix.core.whatsnew.WhatsNewIds.WATCH_108
+                if (movedToYoutube && !isTvLayout) {
+                    com.rupleide.netfix.data.youtubeSettingsRequestGlobal = true
+                    com.rupleide.netfix.data.onNavigateToTab?.invoke(2)
+                } else {
+                    com.rupleide.netfix.data.settingsSectionRequestGlobal = 0
+                }
+            }
+            com.rupleide.netfix.core.whatsnew.WhatsNewTarget.SettingsDns -> com.rupleide.netfix.data.settingsSectionRequestGlobal = if (item.id == com.rupleide.netfix.core.whatsnew.WhatsNewIds.SECURE_DNS && !isTvLayout) 5 else 4
             com.rupleide.netfix.core.whatsnew.WhatsNewTarget.SettingsCompat -> com.rupleide.netfix.data.settingsSectionRequestGlobal = 5
+            com.rupleide.netfix.core.whatsnew.WhatsNewTarget.SettingsLook -> com.rupleide.netfix.data.settingsSectionRequestGlobal = 3
+            com.rupleide.netfix.core.whatsnew.WhatsNewTarget.SettingsTop -> com.rupleide.netfix.data.settingsSectionRequestGlobal = 0
             com.rupleide.netfix.core.whatsnew.WhatsNewTarget.None -> Unit
         }
     }
@@ -328,7 +346,7 @@ fun InfoTab(
                 .nfEnter(0)
                 .fillMaxWidth()
                 .clip(heroShape)
-                .background(Nf.Glass)
+                .then(if (LocalIsTv.current) Modifier.background(Nf.Glass) else Modifier.nfCardGlow(reach = 280.dp))
                 .border(1.dp, Nf.Line, heroShape)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -368,7 +386,7 @@ fun InfoTab(
             }
             if (!LocalIsTv.current) {
                 Text(
-                    text = "Единый инструмент для обхода блокировок и ускорения интернета.",
+                    text = "Открывает YouTube, Discord и Telegram.",
                     color = Nf.TextSub,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -378,7 +396,7 @@ fun InfoTab(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HeroAction(
                     iconRes = R.drawable.ic_telegram,
-                    label = "Тг-Канал",
+                    label = "Telegram",
                     modifier = Modifier
                         .weight(1f)
                         .focusRequester(focusRequester),
@@ -391,7 +409,14 @@ fun InfoTab(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         expandedId = "support"
-                        scope.launch { scrollState.animateScrollTo(listTop) }
+                        scope.launch {
+                            if (onTv) {
+                                delay(300)
+                                supportRowFocus.requestFocusSafe()
+                            } else {
+                                scrollState.animateScrollTo(listTop)
+                            }
+                        }
                     }
                 )
                 HeroAction(
@@ -467,8 +492,12 @@ fun InfoTab(
                         else -> "Проверить обновления"
                     },
                     style = NfButtonStyle.Soft,
-                    enabled = !isDownloading && !isChecking,
-                    onClick = { if (hasUpdate) startDownload() else checkForUpdates() }
+                    enabled = LocalIsTv.current || (!isDownloading && !isChecking),
+                    onClick = {
+                        if (!isDownloading && !isChecking) {
+                            if (hasUpdate) startDownload() else checkForUpdates()
+                        }
+                    }
                 )
             }
         )
@@ -483,12 +512,12 @@ fun InfoTab(
         ) {
             if (tvHelp) {
                 NfRow(
-                    title = "Помощь",
+                    title = "Помощник",
                     subtitle = "Что-то не работает? Проверю и починю",
                     icon = Icons.Default.Help,
                     iconTint = Nf.Text,
                     onClick = { showHelp = true },
-                    newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.HELP,
+                    newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.HELP_108,
                     trailing = {
                         Icon(
                             imageVector = Icons.Default.ChevronRight,
@@ -517,7 +546,11 @@ fun InfoTab(
                     iconModifier = if (item.id == "support") Modifier.nfHeartbeat() else Modifier,
                     iconBackground = if (item.warm) warmBackground else Color(0x0FFFFFFF),
                     newId = item.newId,
-                    modifier = if (index == infoItems.lastIndex) Modifier.focusProperties { down = navBarFocusRequester } else Modifier,
+                    modifier = when {
+                        item.id == "support" -> Modifier.focusRequester(supportRowFocus)
+                        index == infoItems.lastIndex -> Modifier.focusProperties { down = navBarFocusRequester }
+                        else -> Modifier
+                    },
                     onClick = {
                         highlightedNewId = null
                         expandedId = if (expanded) null else item.id
@@ -544,8 +577,11 @@ fun InfoTab(
                                 highlightedId = highlightedNewId,
                                 onOpen = openWhatsNewTarget,
                                 isTargetAvailable = { target ->
-                                    target != com.rupleide.netfix.core.whatsnew.WhatsNewTarget.YoutubeTab ||
-                                        sharedPrefs.getBoolean("wants_youtube_bypass", true)
+                                    when (target) {
+                                        com.rupleide.netfix.core.whatsnew.WhatsNewTarget.YoutubeTab -> sharedPrefs.getBoolean("wants_youtube_bypass", true)
+                                        com.rupleide.netfix.core.whatsnew.WhatsNewTarget.SettingsTop -> !onTv
+                                        else -> true
+                                    }
                                 }
                             )
                         }
@@ -672,8 +708,8 @@ private fun InfoBody(id: String, onLink: (String, String) -> Unit, onTelegram: (
     ) {
         when (id) {
             "about" -> {
-                InfoText("NetFix Mobile - это единый инструмент для обхода блокировок и ускорения интернета на вашем устройстве.")
-                InfoText("NetFix Mobile объединяет лучшие утилиты для решения большинства проблем.")
+                InfoText("NetFix Mobile открывает YouTube, Discord и Telegram, когда их блокируют или замедляют.")
+                InfoText("Одна кнопка на главном экране включает всё нужное. Если что-то не работает, откройте помощник.")
             }
             "channel" -> {
                 InfoText("Подпишитесь на канал NetFix, там выходят все новости проекта, новые способы обхода блокировок и обновления раньше всех.")
@@ -689,7 +725,7 @@ private fun InfoBody(id: String, onLink: (String, String) -> Unit, onTelegram: (
             }
             "support" -> {
                 InfoText("Все пожертвования идут напрямую российскому соло-разработчику из города Пермь. Я искренне благодарен каждому за поддержку - это действительно помогает развивать проект и мотивирует двигаться дальше.")
-                InfoText("Авторизация и оплата происходят на официальном и безопасном сайте Т-Банка. Даже если у вас банк другого плательщика, вы всё равно сможете совершить перевод через СБП.")
+                InfoText("Оплата идёт на сайте Т-Банка. Перевести можно из любого банка через СБП.")
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DonateButton("СБП", R.drawable.ic_sbp, Color(0xFFFF6B00), Modifier.weight(1f)) {
                         onSbp()
@@ -704,12 +740,19 @@ private fun InfoBody(id: String, onLink: (String, String) -> Unit, onTelegram: (
                 NfSoftButton("Решения проблем", onClick = { onLink("https://github.com/rupleide/NetFixMobile/blob/main/TROUBLESHOOTING.md", "TROUBLESHOOTING.md") })
             }
             "windows" -> {
-                InfoText("NetFix изначально создавался как программа для компьютеров под управлением Windows 10/11. ПК-версия является одним из лучших инструментов для обхода сетевых ограничений на компьютере в один клик и без использования сторонних VPN.")
-                InfoText("Если вам нужен стабильный доступ на ПК, вы можете скачать официальный клиент NetFix для ПК.")
+                InfoText("NetFix есть и для компьютеров с Windows 10 и 11.")
                 NfSoftButton("Открыть GitHub проекта для ПК", onClick = { onLink("https://github.com/rupleide/NetFix", "GitHub NetFix (Windows)") })
             }
             "privacy" -> {
-                InfoText("Приложение не собирает и не передаёт никакие данные пользователя.")
+                InfoText("NetFix не собирает и не передаёт авторам данные пользователя.")
+                InfoText("YouTube и Discord NetFix открывает на самом устройстве. Telegram может идти через Cloudflare, а адреса сайтов узнаёт DNS: выбранный вами или встроенный для нейросетей.")
+                InfoText("YouTube идёт через Cloudflare, только если вы это включили. Cloudflare видит IP-адрес вашей сети, серверы YouTube, время и объём, но не ролики. Имя, почта, номер и модель телефона не передаются. Код для подключения хранится на устройстве и удаляется при сбросе, запись у Cloudflare остаётся. NetFix не связан с Cloudflare.")
+                LinkRow("Условия Cloudflare", "На сайте Cloudflare, на английском") {
+                    onLink(com.rupleide.netfix.core.dpibypass.WarpBackup.TERMS_URL, "Условия Cloudflare")
+                }
+                LinkRow("Политика конфиденциальности Cloudflare", "На сайте Cloudflare, на английском") {
+                    onLink(com.rupleide.netfix.core.dpibypass.WarpBackup.PRIVACY_URL, "Политика Cloudflare")
+                }
             }
             "license" -> {
                 InfoText("NetFix Mobile является полностью свободным проектом с открытым исходным кодом и распространяется под лицензией GNU General Public License v3.0 (GPL-3.0).")
@@ -717,8 +760,20 @@ private fun InfoBody(id: String, onLink: (String, String) -> Unit, onTelegram: (
                 LinkRow("ByeByeDPI (GitHub)", "Разработчик: romanvht (обход DPI на уровне VPN)") {
                     onLink("https://github.com/romanvht/ByeByeDPI", "ByeByeDPI GitHub")
                 }
+                LinkRow("byedpi (GitHub)", "Разработчик: hufrea") {
+                    onLink("https://github.com/hufrea/byedpi", "byedpi GitHub")
+                }
+                LinkRow("hev-socks5-tunnel (GitHub)", "Разработчик: heiher") {
+                    onLink("https://github.com/heiher/hev-socks5-tunnel", "hev-socks5-tunnel GitHub")
+                }
+                LinkRow("tg-ws-proxy (GitHub)", "Разработчик: Flowseal") {
+                    onLink("https://github.com/Flowseal/tg-ws-proxy", "tg-ws-proxy GitHub")
+                }
                 LinkRow("TG WS Proxy Android (GitHub)", "Разработчик: amurcanov (локальный прокси Telegram)") {
                     onLink("https://github.com/amurcanov/tg-ws-proxy-android", "TG WS Proxy GitHub")
+                }
+                LinkRow("usque-app (GitHub)", "Разработчики: Diniboy1123, GeorgeXie2333 (YouTube через Cloudflare)") {
+                    onLink("https://github.com/GeorgeXie2333/usque-app", "usque-app GitHub")
                 }
             }
         }

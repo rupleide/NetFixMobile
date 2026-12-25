@@ -1,6 +1,6 @@
 package com.rupleide.netfix.core.whatsnew
 
-enum class WhatsNewTarget { None, Help, YoutubeTab, TelegramTab, SettingsLaunch, SettingsDns, SettingsCompat }
+enum class WhatsNewTarget { None, Help, YoutubeTab, TelegramTab, SettingsLaunch, SettingsDns, SettingsLook, SettingsTop, SettingsCompat }
 
 data class WhatsNewItem(
     val id: String,
@@ -54,24 +54,122 @@ object WhatsNewIds {
     const val COMMUNITY_107 = "community_strategies_107"
     const val TV_YOUTUBE_107 = "tv_youtube_107"
     const val TG_RECONNECT_107 = "tg_reconnect_107"
+    const val ROUTE_108 = "route_108"
+    const val BREAK_108 = "break_108"
+    const val AI_108 = "ai_108"
+    const val SCAN_108 = "scan_108"
+    const val WATCH_108 = "watch_108"
+    const val SITES_108 = "sites_108"
+    const val CODE_108 = "code_108"
+    const val NEW_YEAR_108 = "new_year_108"
+    const val DNS_108 = "dns_108"
+    const val HELP_108 = "help_108"
+    const val FIXES_108 = "fixes_108"
 }
 
 object WhatsNew {
     val releases: List<WhatsNewRelease> = listOf(
+        WhatsNewRelease(
+            version = "1.0.8",
+            items = listOf(
+                WhatsNewItem(
+                    id = WhatsNewIds.ROUTE_108,
+                    title = "YouTube через Cloudflare",
+                    text = "Видео не идёт? На вкладке «Ютуб» выберите Cloudflare, подбор не нужен. На ТВ его предложит первая настройка.",
+                    target = WhatsNewTarget.YoutubeTab,
+                    openLabel = "Открыть «Ютуб»"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.BREAK_108,
+                    title = "«Пробить YouTube»",
+                    text = "Внизу вкладки «Ютуб» нажмите «Если ничего не помогло». NetFix до 15 минут ищет рабочий вариант, а при неудаче вернёт ваши настройки.",
+                    target = WhatsNewTarget.YoutubeTab,
+                    openLabel = "Открыть «Ютуб»"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.AI_108,
+                    title = "ChatGPT и Gemini одной кнопкой",
+                    text = "На телефоне откройте «Настройки» и нажмите «Нейросети». NetFix сам подберёт DNS и покажет, какие сайты открылись.",
+                    target = WhatsNewTarget.SettingsTop,
+                    openLabel = "Открыть «Настройки»"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.SCAN_108,
+                    title = "Подбор быстрее",
+                    text = "Добавлено больше 30 способов, а сайты и видео проверяются отдельно. Сколько способов проверить, выбираете вы.",
+                    target = WhatsNewTarget.YoutubeTab,
+                    openLabel = "Открыть «Ютуб»"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.WATCH_108,
+                    title = "NetFix следит за YouTube",
+                    text = "Если обычный способ стал работать хуже, придёт уведомление. Включите «Автосмену способа», и NetFix сменит его сам.",
+                    target = WhatsNewTarget.SettingsLaunch,
+                    openLabel = "Открыть настройку"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.SITES_108,
+                    title = "Свои сайты и приложения",
+                    text = "В «Обходе приложений» появился режим «Все, кроме». В «Сайтах» можно указать, какие адреса не трогать или открывать.",
+                    target = WhatsNewTarget.SettingsLaunch,
+                    openLabel = "Открыть настройку"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.CODE_108,
+                    title = "Способ по QR или коду",
+                    text = "Откройте способ и нажмите «Поделиться способом». Свой способ теперь можно изменить и скопировать.",
+                    target = WhatsNewTarget.YoutubeTab,
+                    openLabel = "Открыть «Ютуб»"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.NEW_YEAR_108,
+                    title = "Новогодняя тема",
+                    text = "Снег на главном экране, а на телефоне ещё и гирлянда, с 15 декабря по 14 января. Выключить можно в «Настройках».",
+                    target = WhatsNewTarget.SettingsLook,
+                    openLabel = "Открыть настройку"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.HELP_108,
+                    title = "Помощник точнее",
+                    text = "Уточняет, что именно не работает, и показывает, что помогло. Отчёт можно сразу отправить в поддержку.",
+                    target = WhatsNewTarget.Help,
+                    openLabel = "Открыть помощник"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.DNS_108,
+                    title = "Запасной DNS",
+                    text = "Можно сохранить до пяти своих DNS. Если выбранный замолчит, NetFix возьмёт следующий.",
+                    target = WhatsNewTarget.SettingsDns,
+                    openLabel = "Открыть настройки DNS"
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.FIXES_108,
+                    title = "Мелкие исправления",
+                    text = "Вкладки стали проще, обход надёжнее запускается после сбоя сети, прокси быстрее меняет молчащий сервер. Появились проверка серверов видео и логи Telegram."
+                ),
+                WhatsNewItem(
+                    id = WhatsNewIds.COMPAT,
+                    title = "Нового не видно?",
+                    text = "Если вы оставили прежнюю работу сети, часть нового выключена. Откройте «Работа сети» и выберите «Всё новое».",
+                    target = WhatsNewTarget.SettingsCompat,
+                    openLabel = "Открыть «Работа сети»"
+                )
+            )
+        ),
         WhatsNewRelease(
             version = "1.0.7",
             items = listOf(
                 WhatsNewItem(
                     id = WhatsNewIds.PLAY_PROTECT_107,
                     title = "Google Play Защита больше не блокирует NetFix",
-                    text = "Защита считала NetFix вредоносным из-за того, что он сам устанавливал APK. Теперь обновления, SmartTube и NoDpiTube скачиваются через загрузки Android, а установить файл нужно одним нажатием. NetFix помнит, что уже скачал, и не качает заново. На ТВ он откроет файловый менеджер и подскажет, где файл."
+                    text = "Обновления, SmartTube и NoDpiTube теперь скачиваются через загрузки Android, поэтому Защита не считает NetFix вредоносным. Установить файл нужно одним нажатием."
                 ),
                 WhatsNewItem(
                     id = WhatsNewIds.VIDEO_107,
                     title = "Видео YouTube грузится стабильнее",
-                    text = "Для серверов видео NetFix теперь сам подбирает рабочий способ и запоминает его для каждого сервера. Если обычные способы не сработали, пробует ещё один, с очень мелкой нарезкой соединения, а потом подключиться без обработки. Подбор теперь ставит выше способ, на котором загрузилось видео, и честно говорит, если видео не пошло ни на одном. Если сервер закрыт, YouTube сразу переходит на запасной, а не ждёт.",
+                    text = "NetFix сам подбирает способ для каждого сервера видео и запоминает его. Если сервер закрыт, YouTube сразу берёт запасной.",
                     target = WhatsNewTarget.YoutubeTab,
-                    openLabel = "Открыть вкладку YouTube"
+                    openLabel = "Открыть «Ютуб»"
                 ),
                 WhatsNewItem(
                     id = WhatsNewIds.VIDEO_FALLBACK_107,
@@ -112,28 +210,28 @@ object WhatsNew {
                     title = "Больше нет окна «некорректные настройки»",
                     text = "Telegram иногда отключал прокси с этим окном, чаще всего при отправке фото и стикеров. Причина найдена по вашим журналам и устранена. Спасибо всем, кто присылал диагностику!",
                     target = WhatsNewTarget.TelegramTab,
-                    openLabel = "Открыть вкладку Telegram"
+                    openLabel = "Открыть «Прокси»"
                 ),
                 WhatsNewItem(
                     id = WhatsNewIds.TG_FAILOVER,
                     title = "Telegram не зависает, если сервер перестал отвечать",
                     text = "Если сервер, через который работает прокси, замолчал, NetFix сам переключается на другой. А если у вас не работает Cloudflare, Telegram за пару секунд уходит на прямой путь, а не висит на «Подключении».",
                     target = WhatsNewTarget.TelegramTab,
-                    openLabel = "Открыть вкладку Telegram"
+                    openLabel = "Открыть «Прокси»"
                 ),
                 WhatsNewItem(
                     id = WhatsNewIds.TG_RECONNECT_107,
                     title = "Кнопка «Переподключить прокси»",
-                    text = "Если Telegram завис на «Подключении», во вкладке Telegram нажмите «Переподключить прокси». NetFix перезапустит прокси, забудет пути, которые не сработали, и подберёт их заново.",
+                    text = "Если Telegram завис на «Подключении», на вкладке «Прокси» нажмите «Переподключить прокси». NetFix перезапустит прокси, забудет пути, которые не сработали, и подберёт их заново.",
                     target = WhatsNewTarget.TelegramTab,
-                    openLabel = "Открыть вкладку Telegram"
+                    openLabel = "Открыть «Прокси»"
                 ),
                 WhatsNewItem(
                     id = WhatsNewIds.TG_STALE_PROXY,
                     title = "Подсказка про старый прокси в Telegram",
-                    text = "Если в Telegram остался старый прокси NetFix, вкладка Telegram подскажет, как его убрать, а помощник «Telegram не подключается» сразу предложит подключить заново. После переустановки той же версии ключ прокси остаётся прежним.",
+                    text = "Если в Telegram остался старый прокси NetFix, вкладка «Прокси» подскажет, как его убрать, а помощник «Telegram не подключается» сразу предложит подключить заново. После переустановки той же версии ключ прокси остаётся прежним.",
                     target = WhatsNewTarget.TelegramTab,
-                    openLabel = "Открыть вкладку Telegram"
+                    openLabel = "Открыть «Прокси»"
                 ),
                 WhatsNewItem(
                     id = WhatsNewIds.CLEAN_UPDATE,
@@ -150,7 +248,7 @@ object WhatsNew {
                 WhatsNewItem(
                     id = WhatsNewIds.FIXES_107,
                     title = "Мелкие исправления",
-                    text = "Обход больше не выключается сам при смене сети. Если Android забрал у NetFix разрешение на VPN, NetFix попросит его снова, а не выключится молча. Исправлены импорт настроек и поворот экрана во время подбора. Telegram стабильнее работает с большими сообщениями. Кнопка «Частный DNS» на многих телефонах открывает сразу нужный экран. Помощник для Telegram в конце предлагает выключить «Экономию батареи». Список готовых DNS можно обновить кнопкой в разделе DNS, а если выбранный DNS сменил адрес, NetFix найдёт новый."
+                    text = "Обход больше не выключается сам при смене сети. Если Android забрал у NetFix разрешение на VPN, NetFix попросит его снова, а не выключится молча. Исправлены импорт настроек и поворот экрана во время подбора. Telegram стабильнее работает с большими сообщениями. Кнопка «Частный DNS» на многих телефонах открывает сразу нужный экран. Помощник для Telegram в конце предлагает выключить «Экономию батареи». Если выбранный DNS сменил адрес, NetFix найдёт новый."
                 ),
                 WhatsNewItem(
                     id = WhatsNewIds.COMPAT,
@@ -184,7 +282,7 @@ object WhatsNew {
                     title = "Адреса Telegram обновляются сами",
                     text = "Если Telegram сменит адреса серверов, NetFix подтянет новые сам, раз в день. Проверить сразу можно кнопкой «Адреса Telegram».",
                     target = WhatsNewTarget.TelegramTab,
-                    openLabel = "Открыть вкладку Telegram"
+                    openLabel = "Открыть «Прокси»"
                 ),
                 WhatsNewItem(
                     id = WhatsNewIds.HELP_TELEGRAM,
@@ -334,11 +432,15 @@ object WhatsNew {
 
     fun settingRowFor(id: String): String = when (id) {
         WhatsNewIds.ROOT -> WhatsNewIds.TELEGRAM
-        WhatsNewIds.AI_DNS -> WhatsNewIds.TUNNEL_DNS
+        WhatsNewIds.AI_DNS, WhatsNewIds.TUNNEL_DNS -> WhatsNewIds.DNS_108
         else -> id
     }
 
     fun releaseFor(versionName: String): WhatsNewRelease? = releases.firstOrNull { it.version == versionName }
+
+    private val improvedOnly = setOf(WhatsNewIds.HELP_108, WhatsNewIds.DNS_108, WhatsNewIds.COMPAT)
+
+    fun hasBadge(id: String, versionName: String): Boolean = id !in improvedOnly && isNew(id, versionName)
 
     fun isNew(id: String, versionName: String): Boolean {
         if (id == WhatsNewIds.WHATS_NEW) return releaseFor(versionName) != null

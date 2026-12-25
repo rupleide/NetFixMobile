@@ -18,5 +18,9 @@ object VideoNoQuic {
         prefs.edit().putBoolean(KEY, on).apply()
     }
 
-    fun args(context: Context): List<String> = if (active(context.getPreferences())) listOf(ARG) else emptyList()
+    fun args(context: Context): List<String> = when {
+        PlainStrategy.active(context) -> emptyList()
+        active(context.getPreferences()) || QuicChoice.closed(context) -> listOf(ARG)
+        else -> emptyList()
+    }
 }

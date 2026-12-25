@@ -79,6 +79,7 @@ import com.rupleide.netfix.core.dpibypass.StrategyTestManager
 import com.rupleide.netfix.core.dpibypass.launchIntentWithLeanback
 import com.rupleide.netfix.core.help.HelpActions
 import com.rupleide.netfix.core.help.HelpAnswer
+import com.rupleide.netfix.core.help.HelpDetail
 import com.rupleide.netfix.core.help.HelpFix
 import com.rupleide.netfix.core.help.HelpFixKind
 import com.rupleide.netfix.core.help.HelpLevel
@@ -124,7 +125,7 @@ private fun symptomIcon(symptom: HelpSymptom): ImageVector = when (symptom) {
     HelpSymptom.YoutubeSlow -> Icons.Default.Speed
     HelpSymptom.YoutubeFromDesktop -> Icons.Default.Smartphone
     HelpSymptom.YoutubeBrowser -> Icons.Default.Language
-    HelpSymptom.TelegramNoConnect, HelpSymptom.TelegramDrops, HelpSymptom.TelegramSlowMedia -> Icons.Default.SyncProblem
+    HelpSymptom.TelegramNoConnect, HelpSymptom.TelegramDrops, HelpSymptom.TelegramSlowMedia, HelpSymptom.TelegramApps -> Icons.Default.SyncProblem
     HelpSymptom.Discord -> Icons.Default.Headset
     HelpSymptom.OtherApp -> Icons.Default.Apps
     HelpSymptom.BrokeApp -> Icons.Default.BrokenImage
@@ -141,7 +142,8 @@ private fun searchWords(symptom: HelpSymptom): String = when (symptom) {
     HelpSymptom.YoutubeBrowser -> "ютуб youtube браузер хром chrome сайт"
     HelpSymptom.TelegramNoConnect, HelpSymptom.TelegramDrops, HelpSymptom.TelegramSlowMedia -> "фото видео картинки медленно телеграм телега тг tg telegram прокси соединение подключение"
     HelpSymptom.Discord -> "дискорд дс discord звонки голос войс"
-    HelpSymptom.OtherApp -> "инстаграм инста instagram ватсап whatsapp твиттер x чатгпт chatgpt спотифай spotify фейсбук приложение"
+    HelpSymptom.OtherApp -> "инстаграм инста instagram ватсап whatsapp твиттер x чатгпт chatgpt спотифай spotify фейсбук gemini джемини гугл google ассистент grok грок claude клод twitch твич приложение"
+    HelpSymptom.TelegramApps -> "телеграм телега тг tg telegram мини приложение бот звонки голосовой чат эфир"
     HelpSymptom.BrokeApp -> "сломалось приложение спотифай spotify сайт 4pda не грузит"
     HelpSymptom.WontStart -> "не включается не запускается кнопка порт впн vpn"
     HelpSymptom.WorseAfterUpdate -> "обновление обновил хуже версия"
@@ -220,8 +222,12 @@ fun HelpScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
     val stageBody: @Composable (Boolean) -> Unit = { withStatus ->
         when (stage) {
-            HelpStage.Pick -> PickStage(beforeTakenAt = beforeTakenAt, onRevert = revertAll, onPick = pickSymptom)
+            HelpStage.Pick -> {
+                HelpSession.notice?.let { HelpNoticeLine(it, Nf.Yellow) }
+                PickStage(beforeTakenAt = beforeTakenAt, onRevert = revertAll, onPick = pickSymptom)
+            }
             HelpStage.PickApp -> PickAppStage(onPick = { HelpSession.pickApp(context, it) })
+            HelpStage.PickDetail -> PickDetailStage(onPick = { HelpSession.pickDetail(context, it) })
             HelpStage.Checking -> BusyStage(if (tv) "Проверяю приставку и NetFix" else "Проверяю телефон и NetFix")
             HelpStage.Applying -> {
                 if (withStatus) HelpStatusCard()
@@ -283,7 +289,12 @@ fun HelpScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 },
                 right = {
                     revertNotice?.let { Notice(it, Nf.GreenText) }
-                    if (stage == HelpStage.Pick) TvSymptomGrid(onPick = pickSymptom) else stageBody(false)
+                    if (stage == HelpStage.Pick) {
+                        HelpSession.notice?.let { HelpNoticeLine(it, Nf.Yellow) }
+                        TvSymptomGrid(onPick = pickSymptom)
+                    } else {
+                        stageBody(false)
+                    }
                 }
             )
         }
@@ -426,7 +437,7 @@ private fun PickStage(beforeTakenAt: Long?, onRevert: () -> Unit, onPick: (HelpS
         NfInputField(
             value = query,
             onValueChange = { query = it.take(40) },
-            placeholder = "Поиск: YouTube, Telegram, Instagram…",
+            placeholder = "Поиск: YouTube, Telegram",
             modifier = Modifier.nfEnter(1),
             trailing = { SearchTrailing(query) { query = "" } }
         )
@@ -448,7 +459,7 @@ private fun PickStage(beforeTakenAt: Long?, onRevert: () -> Unit, onPick: (HelpS
     NfSection(title = "Что не работает?", modifier = Modifier.nfEnter(2)) {
         symptoms.forEachIndexed { index, symptom ->
             if (index > 0) NfDivider()
-            val telegram = symptom == HelpSymptom.TelegramNoConnect || symptom == HelpSymptom.TelegramDrops || symptom == HelpSymptom.TelegramSlowMedia
+            val telegram = symptom == HelpSymptom.TelegramNoConnect || symptom == HelpSymptom.TelegramDrops || symptom == HelpSymptom.TelegramSlowMedia || symptom == HelpSymptom.TelegramApps
             NfRow(
                 title = symptom.title,
                 modifier = if (tv && index == 0) Modifier.focusRequester(firstSymptomFocus) else Modifier,
@@ -465,6 +476,7 @@ private fun PickStage(beforeTakenAt: Long?, onRevert: () -> Unit, onPick: (HelpS
 private fun tvRightTitle(stage: HelpStage): String = when (stage) {
     HelpStage.Pick -> "Что не работает?"
     HelpStage.PickApp -> "Какое приложение?"
+    HelpStage.PickDetail -> "Уточните"
     HelpStage.Checking -> "Проверка"
     HelpStage.Applying, HelpStage.Fix -> "Что сделать"
     HelpStage.Verify -> "Проверьте"
@@ -480,7 +492,7 @@ private val tvSymptoms: List<HelpSymptom>
 @Composable
 private fun HelpTvSidePane(stage: HelpStage, beforeTakenAt: Long?, onRevert: () -> Unit, onShowQr: () -> Unit) {
     when (stage) {
-        HelpStage.Pick, HelpStage.PickApp -> {
+        HelpStage.Pick, HelpStage.PickApp, HelpStage.PickDetail -> {
             BodyText("Выберите, что не работает. NetFix проверит приставку и предложит, что исправить. Без вашего согласия ничего не меняется.")
             if (beforeTakenAt != null) RevertRow(beforeTakenAt, onRevert)
             NfButton(
@@ -530,7 +542,7 @@ private fun TvSymptomGrid(onPick: (HelpSymptom) -> Unit) {
 @Composable
 private fun TvSymptomTile(symptom: HelpSymptom, modifier: Modifier, onClick: () -> Unit) {
     val shape = RoundedCornerShape(18.dp)
-    val telegram = symptom == HelpSymptom.TelegramNoConnect || symptom == HelpSymptom.TelegramDrops || symptom == HelpSymptom.TelegramSlowMedia
+    val telegram = symptom == HelpSymptom.TelegramNoConnect || symptom == HelpSymptom.TelegramDrops || symptom == HelpSymptom.TelegramSlowMedia || symptom == HelpSymptom.TelegramApps
     Row(
         modifier = modifier
             .height(76.dp)
@@ -670,6 +682,32 @@ private fun PickAppStage(onPick: (String) -> Unit) {
 }
 
 @Composable
+private fun PickDetailStage(onPick: (HelpDetail) -> Unit) {
+    val tv = LocalIsTv.current
+    val options = HelpSession.symptom?.let { HelpDetail.optionsFor(it) }.orEmpty()
+    val firstFocus = remember { FocusRequester() }
+    if (tv) {
+        LaunchedEffect(Unit) {
+            delay(TV_FIRST_ITEM_FOCUS_DELAY_MS)
+            firstFocus.requestFocusSafe()
+        }
+    }
+    NfSection(title = "Что именно не работает?", modifier = Modifier.nfEnter(1)) {
+        options.forEachIndexed { index, option ->
+            if (index > 0) NfDivider()
+            NfRow(
+                title = option.title,
+                icon = HelpSession.symptom?.takeUnless { it == HelpSymptom.TelegramApps }?.let { symptomIcon(it) },
+                iconPainter = if (HelpSession.symptom == HelpSymptom.TelegramApps) painterResource(R.drawable.ic_telegram) else null,
+                modifier = if (tv && index == 0) Modifier.focusRequester(firstFocus) else Modifier,
+                onClick = { onPick(option) },
+                trailing = { Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Nf.TextSub, modifier = Modifier.size(18.dp)) }
+            )
+        }
+    }
+}
+
+@Composable
 private fun BusyStage(text: String) {
     Card {
         Text(text, color = Nf.Text, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
@@ -680,9 +718,9 @@ private fun BusyStage(text: String) {
 internal fun verifyPackage(context: android.content.Context): String? {
     val facts = HelpSession.facts
     return when (HelpSession.symptom) {
-        HelpSymptom.TelegramNoConnect, HelpSymptom.TelegramDrops, HelpSymptom.TelegramSlowMedia -> HelpReport.installedTelegram(context)
+        HelpSymptom.TelegramNoConnect, HelpSymptom.TelegramDrops, HelpSymptom.TelegramSlowMedia, HelpSymptom.TelegramApps -> HelpReport.installedTelegram(context)
         HelpSymptom.YoutubeBrowser -> facts?.browserPackage
-        else -> facts?.targetPackage
+        else -> facts?.targetPackage?.takeIf { HelpProbes.isInstalled(context, it) } ?: HelpSession.pickedPackage
     }
 }
 

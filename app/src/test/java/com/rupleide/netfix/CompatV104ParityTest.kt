@@ -89,7 +89,7 @@ class CompatV104ParityTest {
         CompatibilityManager.enableEverythingNew(prefs)
         assertEquals(emptyList<String>(), CompatibilityManager.tunnelDnsServers(prefs, false))
         assertEquals(
-            StrategyTester.YOUTUBE_VIDEO_STRATEGIES + StrategyTester.COMMUNITY_STRATEGIES + StrategyTester.defaultStrategies,
+            com.rupleide.netfix.core.dpibypass.FreshStrategies.arrange(StrategyTester.YOUTUBE_VIDEO_STRATEGIES + StrategyTester.MORE_USER_STRATEGIES + StrategyTester.COMMUNITY_STRATEGIES + StrategyTester.defaultStrategies),
             StrategyTester.scanStrategies(prefs)
         )
         assertFalse(StrategyTester.discordCheckEnabled(prefs))

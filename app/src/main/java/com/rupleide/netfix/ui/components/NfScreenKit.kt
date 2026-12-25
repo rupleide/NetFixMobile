@@ -30,7 +30,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,8 +47,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,6 +62,7 @@ import kotlinx.coroutines.launch
 
 private val EnterEasing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1.0f)
 private const val ROW_HIGHLIGHT_START_DELAY_MS = 900L
+private const val ROW_INTO_VIEW_DELAY_MS = 750L
 private const val ROW_HIGHLIGHT_BLINKS = 3
 private const val ROW_HIGHLIGHT_HALF_BLINK_MS = 300
 
@@ -106,6 +114,8 @@ fun NfScreenTitle(text: String, modifier: Modifier = Modifier) {
 }
 
 val LocalNfHideSectionTitle = androidx.compose.runtime.compositionLocalOf { false }
+
+val LocalNfScrollToHighlight = androidx.compose.runtime.compositionLocalOf { false }
 
 @Composable
 fun NfSection(
@@ -166,6 +176,7 @@ fun NfDivider() {
     )
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun NfRow(
     title: String,
@@ -194,6 +205,8 @@ fun NfRow(
         label = "nfRowBg"
     )
     val highlightGlow = remember { Animatable(0f) }
+    val intoView = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    val scrollToHighlight = LocalNfScrollToHighlight.current
     if (newId != null) {
         val highlightScope = androidx.compose.runtime.rememberCoroutineScope()
         val highlightRequest = com.rupleide.netfix.data.settingHighlightGlobal
@@ -201,6 +214,10 @@ fun NfRow(
             if (highlightRequest == newId) {
                 val fresh = com.rupleide.netfix.data.isSettingHighlightFresh()
                 com.rupleide.netfix.data.settingHighlightGlobal = null
+                if (fresh && scrollToHighlight) highlightScope.launch {
+                    kotlinx.coroutines.delay(ROW_INTO_VIEW_DELAY_MS)
+                    intoView.bringIntoView()
+                }
                 if (fresh) highlightScope.launch {
                     kotlinx.coroutines.delay(ROW_HIGHLIGHT_START_DELAY_MS)
                     repeat(ROW_HIGHLIGHT_BLINKS) {
@@ -213,6 +230,7 @@ fun NfRow(
     }
     Row(
         modifier = modifier
+            .then(if (scrollToHighlight) Modifier.bringIntoViewRequester(intoView) else Modifier)
             .fillMaxWidth()
             .heightIn(min = if (LocalIsTv.current) 56.dp else 64.dp)
             .then(if (onClick != null && enabled) Modifier.nfTvFocus(corner = 14.dp, inside = true) else Modifier)
@@ -251,34 +269,97 @@ fun NfRow(
                 }
             }
         }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
-        ) {
-            val showNew = isNewFeature(newId)
-            Text(
-                text = titleWithNewBadge(title, showNew),
-                inlineContent = if (showNew && newId != null) newBadgeInlineContent(newId) else emptyMap(),
-                color = titleColor,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (subtitle != null) {
+        val texts: @Composable (Modifier) -> Unit = { textModifier ->
+            Column(
+                modifier = textModifier,
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+            ) {
+                val showNew = isNewFeature(newId)
                 Text(
-                    text = subtitle,
-                    color = Nf.TextSub,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 3,
+                    text = titleWithNewBadge(title, showNew),
+                    inlineContent = if (showNew && newId != null) newBadgeInlineContent(newId) else emptyMap(),
+                    color = titleColor,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        color = Nf.TextSub,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 5,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
-        if (trailing != null) trailing()
+        if (trailing == null) {
+            texts(Modifier.weight(1f))
+        } else {
+            WholeWordRow(
+                minTextWidth = longestWordWidth(title),
+                modifier = Modifier.weight(1f),
+                texts = { texts(Modifier.fillMaxWidth()) },
+                trailing = trailing
+            )
+        }
+    }
+}
+
+@Composable
+private fun longestWordWidth(title: String): Int {
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    val style = LocalTextStyle.current.merge(TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+    return remember(title, style, measurer) {
+        title.split(' ').maxOf { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width } + 1
+    }
+}
+
+@Composable
+private fun WholeWordRow(
+    minTextWidth: Int,
+    modifier: Modifier,
+    texts: @Composable () -> Unit,
+    trailing: @Composable () -> Unit
+) {
+    Layout(
+        content = {
+            Box { texts() }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) { trailing() }
+        },
+        modifier = modifier
+    ) { measurables, constraints ->
+        val gap = 12.dp.roundToPx()
+        val width = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            measurables[0].maxIntrinsicWidth(Constraints.Infinity) + gap + measurables[1].maxIntrinsicWidth(Constraints.Infinity)
+        }
+        val sideBySide = minTextWidth + gap + measurables[1].minIntrinsicWidth(Constraints.Infinity) <= width
+        val side = measurables[1].measure(Constraints(maxWidth = if (sideBySide) width - gap - minTextWidth else width))
+        val textWidth = if (sideBySide && side.width > 0) width - gap - side.width else width
+        val text = measurables[0].measure(Constraints.fixedWidth(textWidth))
+        if (sideBySide) {
+            val height = maxOf(text.height, side.height, constraints.minHeight)
+            layout(width, height) {
+                text.placeRelative(0, (height - text.height) / 2)
+                side.placeRelative(width - side.width, (height - side.height) / 2)
+            }
+        } else {
+            val spacing = if (side.height > 0) 6.dp.roundToPx() else 0
+            layout(width, maxOf(text.height + spacing + side.height, constraints.minHeight)) {
+                text.placeRelative(0, 0)
+                side.placeRelative(width - side.width, text.height + spacing)
+            }
+        }
     }
 }
 
@@ -326,7 +407,7 @@ fun NfValueTrailing(value: String? = null) {
                 maxLines = 2,
                 textAlign = androidx.compose.ui.text.style.TextAlign.End,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 130.dp)
+                modifier = Modifier.weight(1f, fill = false).widthIn(max = 130.dp)
             )
         }
         Icon(
@@ -393,10 +474,11 @@ fun NfStatusCard(
     val animatedBorder by animateColorAsState(targetValue = borderColor, animationSpec = tween(300), label = "nfStatusBorder")
     val animatedDot by animateColorAsState(targetValue = dotColor, animationSpec = tween(300), label = "nfStatusDot")
     val shape = RoundedCornerShape(24.dp)
+    val tv = LocalIsTv.current
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(176.dp)
+            .then(if (tv) Modifier.heightIn(min = 176.dp) else Modifier.height(176.dp))
             .clip(shape)
             .background(Nf.Glass)
             .border(1.dp, animatedBorder, shape)
@@ -447,7 +529,7 @@ fun NfStatusCard(
             slot()
         }
         Spacer(modifier = Modifier.height(12.dp))
-        Box(modifier = Modifier.fillMaxWidth().height(52.dp)) {
+        Box(modifier = Modifier.fillMaxWidth().then(if (tv) Modifier.heightIn(min = 52.dp) else Modifier.height(52.dp))) {
             buttons()
         }
     }
@@ -536,4 +618,41 @@ fun rememberStagedLevel(levels: Int): Int {
         }
     }
     return level
+}
+
+@Composable
+fun NfFoldRow(
+    title: String,
+    subtitle: String,
+    open: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Default.Tune
+) {
+    val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 90f else 0f, tween(220), label = "foldChevron")
+    NfRow(
+        title = title,
+        subtitle = subtitle,
+        icon = icon,
+        modifier = modifier,
+        onClick = onToggle,
+        trailing = {
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = if (open) "Свернуть" else "Развернуть",
+                tint = Nf.TextSub,
+                modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = turn }
+            )
+        }
+    )
+}
+
+@Composable
+fun NfFold(open: Boolean, content: @Composable () -> Unit) {
+    val animated = rememberAnimationsEnabled()
+    androidx.compose.animation.AnimatedVisibility(
+        visible = open,
+        enter = if (animated) androidx.compose.animation.expandVertically(tween(260)) + androidx.compose.animation.fadeIn(tween(220)) else androidx.compose.animation.EnterTransition.None,
+        exit = if (animated) androidx.compose.animation.shrinkVertically(tween(220)) + androidx.compose.animation.fadeOut(tween(150)) else androidx.compose.animation.ExitTransition.None
+    ) { content() }
 }

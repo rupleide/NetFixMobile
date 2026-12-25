@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rupleide.netfix.BuildConfig
 import com.rupleide.netfix.core.whatsnew.WhatsNew
 
 private const val NEW_BADGE_INLINE_ID = "nf_new_badge"
@@ -52,10 +53,14 @@ fun currentVersionName(): String {
 }
 
 @Composable
-fun isNewFeature(id: String?): Boolean = id != null && WhatsNew.isNew(id, currentVersionName())
+fun notesVersionName(): String =
+    if (BuildConfig.BUILD_TYPE == "release") currentVersionName() else WhatsNew.releases.first().version
 
 @Composable
-fun NewBadge(id: String, modifier: Modifier = Modifier, openWhatsNew: Boolean = true) {
+fun isNewFeature(id: String?): Boolean = id != null && WhatsNew.hasBadge(id, notesVersionName())
+
+@Composable
+fun NewBadge(id: String, modifier: Modifier = Modifier, openWhatsNew: Boolean = true, onLight: Boolean = false) {
     if (!isNewFeature(id)) return
     val shape = RoundedCornerShape(6.dp)
     val tappable = openWhatsNew && !LocalIsTv.current
@@ -63,8 +68,8 @@ fun NewBadge(id: String, modifier: Modifier = Modifier, openWhatsNew: Boolean = 
         modifier = modifier
             .height(18.dp)
             .clip(shape)
-            .background(Nf.Surface)
-            .border(1.dp, Nf.Line, shape)
+            .then(if (onLight) Modifier else Modifier.background(Nf.Surface))
+            .border(1.dp, if (onLight) Nf.Bg.copy(alpha = 0.35f) else Nf.Line, shape)
             .then(
                 if (tappable) {
                     Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
@@ -77,7 +82,7 @@ fun NewBadge(id: String, modifier: Modifier = Modifier, openWhatsNew: Boolean = 
             .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text("NEW", color = Nf.TextSub, style = NewBadgeText)
+        Text("NEW", color = if (onLight) Nf.Bg.copy(alpha = 0.7f) else Nf.TextSub, style = NewBadgeText)
     }
 }
 

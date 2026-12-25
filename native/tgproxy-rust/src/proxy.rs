@@ -99,6 +99,28 @@ fn cf_priority_active() -> bool {
         && CFPROXY_ENABLED.load(Ordering::Relaxed)
 }
 
+fn faster_fallback() -> bool {
+    TG_FASTER_FALLBACK.load(Ordering::Relaxed)
+        && CFPROXY_ENABLED.load(Ordering::Relaxed)
+        && !cf_dead()
+}
+
+fn direct_timeout_for(faster: bool) -> f64 {
+    if faster { DIRECT_SHORT_TIMEOUT } else { crate::cffront::DIRECT_FAST_TIMEOUT }
+}
+
+fn confirmed_direct_pause_for(faster: bool, spread: f64) -> f64 {
+    if faster {
+        DIRECT_LONG_PAUSE + DIRECT_LONG_PAUSE_SPREAD * (spread * 2.0 - 1.0)
+    } else {
+        crate::cffront::DIRECT_FAST_COOLDOWN
+    }
+}
+
+pub(crate) fn confirmed_direct_pause() -> f64 {
+    confirmed_direct_pause_for(faster_fallback(), rand::random::<f64>())
+}
+
 fn direct_rejected(dc: i32) -> bool {
     if !cf_first() {
         return false;
@@ -202,6 +224,9 @@ fn note_cf_answered() {
     }
 }
 
+const DIRECT_SHORT_TIMEOUT: f64 = 1.5;
+const DIRECT_LONG_PAUSE: f64 = 3600.0;
+const DIRECT_LONG_PAUSE_SPREAD: f64 = 360.0;
 const EARLY_DIRECT_DELAY: Duration = Duration::from_millis(2000);
 
 enum EarlyPick {
@@ -210,13 +235,18 @@ enum EarlyPick {
     Nothing,
 }
 
-async fn cf_with_early_direct(dc: i32, is_media: bool, cancel_token: &CancellationToken) -> (EarlyPick, bool) {
+async fn cf_with_early_direct(
+    dc: i32,
+    is_media: bool,
+    skip_domain: Option<&str>,
+    cancel_token: &CancellationToken,
+) -> (EarlyPick, bool) {
     let direct_target = if cf_failover() && !direct_rejected(dc) {
         resolve_configured_target(dc, is_media)
     } else {
         None
     };
-    let cf = cfproxy_acquire_ws(dc, is_media, cancel_token);
+    let cf = cfproxy_acquire_ws_except(dc, is_media, skip_domain, cancel_token);
     tokio::pin!(cf);
     let Some(target) = direct_target else {
         return match cf.await {
@@ -451,7 +481,7 @@ impl ReplyStreamScanner {
 }
 
 impl SessionTrace {
-    fn new(path: &'static str, dc: i32, is_media: bool, dst: &str) -> Arc<Self> {
+    pub(crate) fn new(path: &'static str, dc: i32, is_media: bool, dst: &str) -> Arc<Self> {
         let now = std::time::Instant::now();
         Arc::new(Self {
             tag: current_session().map(|info| format!("#{}", info.id)).unwrap_or_else(|| "#?".to_string()),
@@ -474,18 +504,18 @@ impl SessionTrace {
         format!("{} DC{}{} {} {}", self.tag, self.dc, media_tag(self.is_media), self.path, self.dst)
     }
 
-    fn closed_by(&self, reason: String) {
+    pub(crate) fn closed_by(&self, reason: String) {
         let mut slot = self.close_reason.lock();
         if slot.is_none() {
             *slot = Some(reason);
         }
     }
 
-    fn on_up(&self, bytes: usize) {
+    pub(crate) fn on_up(&self, bytes: usize) {
         self.bytes_up.fetch_add(bytes as i64, Ordering::Relaxed);
     }
 
-    fn on_down(&self, plain: &[u8]) {
+    pub(crate) fn on_down(&self, plain: &[u8]) {
         self.bytes_down.fetch_add(plain.len() as i64, Ordering::Relaxed);
         let is_first_reply = {
             let mut first = self.first_reply_at.lock();
@@ -531,7 +561,7 @@ impl SessionTrace {
         }
     }
 
-    fn finish(&self) {
+    pub(crate) fn finish(&self) {
         let lived = self.started.elapsed();
         let path_wait = self.bridge_started - self.started;
         let up = self.bytes_up.load(Ordering::Relaxed);
@@ -823,7 +853,7 @@ impl WsPool {
         {
             DC_FAIL_UNTIL
                 .write()
-                .insert(fail_key, now_unix_f64() + crate::cffront::DIRECT_FAST_COOLDOWN);
+                .insert(fail_key, now_unix_f64() + confirmed_direct_pause());
         }
 
         state.refilling.store(0, Ordering::SeqCst);
@@ -939,6 +969,19 @@ pub async fn bridge_ws(
     cancel_token: CancellationToken,
     path: &'static str,
 ) {
+    if TG_EARLY_RETRY.load(Ordering::Relaxed) {
+        crate::early::bridge(
+            conn,
+            crate::early::OpenedPath { ws, dst: _dst, name: path },
+            _dc,
+            _is_media,
+            crate::early::ClientKeys { dec: clt_dec, enc: clt_enc },
+            crate::early::ServerKeys::new(splitter, tg_enc, tg_dec),
+            cancel_token,
+        )
+        .await;
+        return;
+    }
     let trace = SessionTrace::new(path, _dc, _is_media, &_dst);
     let ws = Arc::new(ws);
     let last_activity = Arc::new(Mutex::new(std::time::Instant::now()));
@@ -1513,6 +1556,15 @@ async fn cfproxy_acquire_ws(
     is_media: bool,
     cancel_token: &CancellationToken,
 ) -> Option<(RawWebSocket, String)> {
+    cfproxy_acquire_ws_except(dc, is_media, None, cancel_token).await
+}
+
+async fn cfproxy_acquire_ws_except(
+    dc: i32,
+    is_media: bool,
+    skip_domain: Option<&str>,
+    cancel_token: &CancellationToken,
+) -> Option<(RawWebSocket, String)> {
     let (enabled, _active, domains) = {
         let cfg = CFPROXY.read();
         (
@@ -1535,6 +1587,10 @@ async fn cfproxy_acquire_ws(
             ldebug!(" CF: пропускаю молчащие домены ({} из {})", ordered.len() - answering.len(), ordered.len());
             ordered = answering;
         }
+    }
+
+    if let Some(skipped) = skip_domain {
+        ordered = without_domain(ordered, skipped);
     }
 
     let m_tag = media_tag(is_media);
@@ -1611,6 +1667,45 @@ async fn cfproxy_acquire_ws(
     }
 }
 
+fn without_domain(domains: Vec<String>, skipped: &str) -> Vec<String> {
+    let key = cf_silence_key(skipped);
+    let others: Vec<String> = domains.iter().filter(|d| cf_silence_key(d) != key).cloned().collect();
+    if others.is_empty() { domains } else { others }
+}
+
+pub(crate) async fn open_next_path(
+    dc: i32,
+    is_media: bool,
+    failed_path: &'static str,
+    failed_dst: &str,
+    cancel_token: &CancellationToken,
+) -> Option<crate::early::OpenedPath> {
+    let cf_failed = failed_path == "cf";
+    if CFPROXY_ENABLED.load(Ordering::Relaxed) && !cf_dead() {
+        let (picked, direct_tried) = if cf_failed {
+            cf_with_early_direct(dc, is_media, Some(failed_dst), cancel_token).await
+        } else {
+            match cfproxy_acquire_ws(dc, is_media, cancel_token).await {
+                Some((ws, domain)) => (EarlyPick::Cf(ws, domain), false),
+                None => (EarlyPick::Nothing, false),
+            }
+        };
+        match picked {
+            EarlyPick::Cf(ws, dst) => return Some(crate::early::OpenedPath { ws, dst, name: "cf" }),
+            EarlyPick::Direct(ws, dst) => return Some(crate::early::OpenedPath { ws, dst, name: "direct" }),
+            EarlyPick::Nothing if direct_tried => return None,
+            EarlyPick::Nothing => {}
+        }
+    }
+    if direct_rejected(dc) || (cf_failed && !cf_failover()) {
+        return None;
+    }
+    let target = resolve_configured_target(dc, is_media)?;
+    let domains = ws_domains(dc, is_media);
+    let (direct, _, _) = connect_direct_ws(&target, &domains, crate::cffront::DIRECT_FAST_TIMEOUT).await;
+    direct.map(|ws| crate::early::OpenedPath { ws, dst: target, name: "direct" })
+}
+
 // ---------------------------------------------------------------------------
 // doFallback — теперь CF не "съедает" conn при провале; при неуспехе CF
 // тот же conn уходит в TCP fallback (1-в-1 как Go doFallback).
@@ -1661,7 +1756,7 @@ pub async fn do_fallback(
         if ready.is_none() {
             let acquire_started = std::time::Instant::now();
             ldebug!("Сеанс {}: пул Cloudflare пуст, подключаюсь заново", session_tag());
-            let (picked, tried) = cf_with_early_direct(dc, is_media, &cancel_token).await;
+            let (picked, tried) = cf_with_early_direct(dc, is_media, None, &cancel_token).await;
             direct_tried = tried;
             match picked {
                 EarlyPick::Cf(ws, domain) => {
@@ -1837,6 +1932,63 @@ fn warn_bad_handshake_rate_limited() {
     }
 }
 
+pub(crate) fn new_relay(proto: u32, dc: i32, is_media: bool) -> ([u8; 64], TrackedStream, TrackedStream) {
+    let mut relay_init = [0u8; 64];
+    loop {
+        rand::thread_rng().fill_bytes(&mut relay_init);
+        if relay_init[0] == 0xEF {
+            continue;
+        }
+        let s = &relay_init[..4];
+        if s == b"HEAD"
+            || s == b"POST"
+            || s == b"GET "
+            || s == &[0xee, 0xee, 0xee, 0xee]
+            || s == &[0xdd, 0xdd, 0xdd, 0xdd]
+        {
+            continue;
+        }
+        if relay_init[0] == 0x16
+            && relay_init[1] == 0x03
+            && relay_init[2] == 0x01
+            && relay_init[3] == 0x02
+        {
+            continue;
+        }
+        if relay_init[4] == 0 && relay_init[5] == 0 && relay_init[6] == 0 && relay_init[7] == 0 {
+            continue;
+        }
+        break;
+    }
+
+    let mut tg_dec_prekey_and_iv = [0u8; 48];
+    for i in 0..48 {
+        tg_dec_prekey_and_iv[i] = relay_init[8 + 47 - i];
+    }
+
+    let mut tg_encryptor = new_aes_ctr(&relay_init[8..40], &relay_init[40..56]);
+    let tg_decryptor = new_aes_ctr(&tg_dec_prekey_and_iv[..32], &tg_dec_prekey_and_iv[32..]);
+
+    let mut dc_bytes = [0u8; 2];
+    let dc_idx = if is_media { -dc } else { dc };
+    LittleEndian::write_u16(&mut dc_bytes, dc_idx as u16);
+
+    let mut tail_plain = [0u8; 8];
+    tail_plain[0..4].copy_from_slice(&proto.to_le_bytes());
+    tail_plain[4..6].copy_from_slice(&dc_bytes);
+    rand::thread_rng().fill_bytes(&mut tail_plain[6..8]);
+
+    let mut encrypted_full = relay_init;
+    tg_encryptor.xor(&mut encrypted_full);
+
+    let mut keystream_tail = [0u8; 8];
+    for i in 0..8 {
+        keystream_tail[i] = encrypted_full[56 + i] ^ relay_init[56 + i];
+        relay_init[56 + i] = tail_plain[i] ^ keystream_tail[i];
+    }
+    (relay_init, tg_encryptor, tg_decryptor)
+}
+
 pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token: CancellationToken) {
     STATS.connections_total.fetch_add(1, Ordering::Relaxed);
     STATS.connections_active.fetch_add(1, Ordering::Relaxed);
@@ -1933,60 +2085,7 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
     hash_enc.update(&secret_bytes);
     let clt_encryptor = new_aes_ctr(&hash_enc.finalize(), &clt_enc_prekey_and_iv[32..]);
 
-    // relayInit генерация (1-в-1 c Go)
-    let mut relay_init = [0u8; 64];
-    loop {
-        rand::thread_rng().fill_bytes(&mut relay_init);
-        if relay_init[0] == 0xEF {
-            continue;
-        }
-        let s = &relay_init[..4];
-        if s == b"HEAD"
-            || s == b"POST"
-            || s == b"GET "
-            || s == &[0xee, 0xee, 0xee, 0xee]
-            || s == &[0xdd, 0xdd, 0xdd, 0xdd]
-        {
-            continue;
-        }
-        if relay_init[0] == 0x16
-            && relay_init[1] == 0x03
-            && relay_init[2] == 0x01
-            && relay_init[3] == 0x02
-        {
-            continue;
-        }
-        if relay_init[4] == 0 && relay_init[5] == 0 && relay_init[6] == 0 && relay_init[7] == 0 {
-            continue;
-        }
-        break;
-    }
-
-    let mut tg_dec_prekey_and_iv = [0u8; 48];
-    for i in 0..48 {
-        tg_dec_prekey_and_iv[i] = relay_init[8 + 47 - i];
-    }
-
-    let mut tg_encryptor = new_aes_ctr(&relay_init[8..40], &relay_init[40..56]);
-    let tg_decryptor = new_aes_ctr(&tg_dec_prekey_and_iv[..32], &tg_dec_prekey_and_iv[32..]);
-
-    let mut dc_bytes = [0u8; 2];
-    let dc_idx = if is_media { -dc } else { dc };
-    LittleEndian::write_u16(&mut dc_bytes, dc_idx as u16);
-
-    let mut tail_plain = [0u8; 8];
-    tail_plain[0..4].copy_from_slice(proto_tag);
-    tail_plain[4..6].copy_from_slice(&dc_bytes);
-    rand::thread_rng().fill_bytes(&mut tail_plain[6..8]);
-
-    let mut encrypted_full = relay_init;
-    tg_encryptor.xor(&mut encrypted_full);
-
-    let mut keystream_tail = [0u8; 8];
-    for i in 0..8 {
-        keystream_tail[i] = encrypted_full[56 + i] ^ relay_init[56 + i];
-        relay_init[56 + i] = tail_plain[i] ^ keystream_tail[i];
-    }
+    let (relay_init, tg_encryptor, tg_decryptor) = new_relay(proto, dc, is_media);
 
     let dc_key = (dc, is_media_int(is_media));
     let now = now_unix_f64();
@@ -2035,7 +2134,7 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
     let fail_until = DC_FAIL_UNTIL.read().get(&dc_key).copied().unwrap_or(0.0);
     let direct_fast_fail = crate::cffront::direct_fast_fail();
     let ws_timeout = if direct_fast_fail {
-        crate::cffront::DIRECT_FAST_TIMEOUT
+        direct_timeout_for(faster_fallback())
     } else if now < fail_until {
         WS_FAIL_TIMEOUT
     } else {
@@ -2424,6 +2523,22 @@ mod tests {
         crate::cffront::set_direct_fast_fail(true);
         TG_CF_FIRST.store(true, Ordering::Relaxed);
         TG_CF_FAILOVER.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn faster_fallback_changes_only_its_own_values() {
+        assert_eq!(direct_timeout_for(false), crate::cffront::DIRECT_FAST_TIMEOUT);
+        assert_eq!(confirmed_direct_pause_for(false, 0.9), crate::cffront::DIRECT_FAST_COOLDOWN);
+        assert_eq!(direct_timeout_for(true), 1.5);
+        assert_eq!(confirmed_direct_pause_for(true, 0.0), 3240.0);
+        assert_eq!(confirmed_direct_pause_for(true, 1.0), 3960.0);
+    }
+
+    #[test]
+    fn dropped_cf_domain_is_skipped_unless_it_is_the_only_one() {
+        let both = vec!["a.com".to_string(), "b.com".to_string()];
+        assert_eq!(without_domain(both, "A.com."), vec!["b.com".to_string()]);
+        assert_eq!(without_domain(vec!["a.com".to_string()], "a.com"), vec!["a.com".to_string()]);
     }
 
     fn packet(payload: &[u8]) -> Vec<u8> {

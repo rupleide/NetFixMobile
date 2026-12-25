@@ -10,7 +10,7 @@ object VideoFastFail {
     const val MOBILE_ACK_TIMEOUT_SECONDS = "2.5"
 
     fun extraArgs(context: Context, strategyArgs: Array<String>): List<String> {
-        if (!CompatibilityManager.videoFastFailEnabled(context.getPreferences())) return emptyList()
+        if (!CompatibilityManager.videoFastFailEnabled(context.getPreferences()) || PlainStrategy.active(context)) return emptyList()
         return argsFor(strategyArgs, isMobileNetworkNow(context))
     }
 

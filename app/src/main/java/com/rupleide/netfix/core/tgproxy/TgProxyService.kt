@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 class TgProxyService : LifecycleService() {
 
     companion object {
-        private val TAG = TgProxyService::class.java.simpleName
+        private const val TAG = "TgProxyService"
         private const val FOREGROUND_SERVICE_ID = NETFIX_NOTIFICATION_ID
         private const val LEGACY_NOTIFICATION_CHANNEL_ID = "TgProxyServiceChannel"
         private const val PROXY_ONLY_NOTIFICATION_ID = 6

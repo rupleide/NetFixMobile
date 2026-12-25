@@ -3,6 +3,7 @@
 package com.rupleide.netfix.ui.components
 
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 
@@ -121,6 +122,7 @@ fun NfTvScaffold(
     val sheetOpen = com.rupleide.netfix.data.isActionSheetVisibleGlobal
     BackHandler(enabled = railHasFocus && !sheetOpen) { focusManager.moveFocus(FocusDirection.Right) }
     val contentGroup = remember { FocusRequester() }
+    val backDispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     val stripDim = if (com.rupleide.netfix.data.isTvFullScreenOverlayGlobal) 0f else com.rupleide.netfix.data.sheetScrimAlphaMax()
     val railPinned = rememberTvRailPinned()
     LaunchedEffect(railHasFocus, sheetOpen, imeOpen, railPinned) {
@@ -138,22 +140,34 @@ fun NfTvScaffold(
     )
     var contentHasFocus by remember { mutableStateOf(false) }
     val enterScope = rememberCoroutineScope()
+    var enterJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val entryPoint by androidx.compose.runtime.rememberUpdatedState(contentFocus)
     val enterContent: () -> Unit = {
-        enterScope.launch {
+        enterJob?.cancel()
+        enterJob = enterScope.launch {
             repeat(14) {
                 delay(120)
+                if (!contentHasFocus) entryPoint.requestFocusSafe()
                 if (!contentHasFocus) contentGroup.requestFocusSafe()
             }
         }
     }
     var sheetWasOpen by remember { mutableStateOf(false) }
+    var shownTab by remember { mutableStateOf(selected) }
+    LaunchedEffect(selected) {
+        if (shownTab != selected) {
+            shownTab = selected
+            enterContent()
+        }
+    }
+    TvFocusReturn(if (selected == 0) listOf(contentGroup) else emptyList())
     LaunchedEffect(sheetOpen) {
         if (sheetOpen) {
             sheetWasOpen = true
         } else if (sheetWasOpen) {
+            delay(620)
             sheetWasOpen = false
-            delay(160)
-            contentGroup.requestFocusSafe()
+            if (!contentHasFocus) enterContent()
         }
     }
     Box(modifier = Modifier.fillMaxSize().background(Nf.Bg)) {
@@ -162,7 +176,30 @@ fun NfTvScaffold(
                 .fillMaxSize()
                 .focusRequester(contentGroup)
                 .onFocusChanged { contentHasFocus = it.hasFocus }
-                .focusProperties { exit = { if (it == FocusDirection.Left) railFocus else FocusRequester.Default } }
+                .onKeyEvent { event ->
+                    if (event.key == androidx.compose.ui.input.key.Key.Back && backDispatcher != null) {
+                        if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp) backDispatcher.onBackPressed()
+                        true
+                    } else if (event.key == androidx.compose.ui.input.key.Key.DirectionLeft &&
+                        event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
+                        !sheetOpen && !com.rupleide.netfix.data.isTvFullScreenOverlayGlobal
+                    ) {
+                        enterJob?.cancel()
+                        if (!focusManager.moveFocus(FocusDirection.Left)) railFocus.requestFocusSafe()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .focusProperties {
+                    exit = {
+                        when (it) {
+                            FocusDirection.Left -> railFocus
+                            FocusDirection.Up, FocusDirection.Down -> FocusRequester.Cancel
+                            else -> FocusRequester.Default
+                        }
+                    }
+                }
                 .focusGroup()
         ) {
             content()
@@ -206,7 +243,32 @@ fun NfTvScaffold(
                 modifier = Modifier
                     .width(88.dp)
                     .onFocusChanged { railHasFocus = it.hasFocus }
+                    .onPreviewKeyEvent { event ->
+                        if (event.key == androidx.compose.ui.input.key.Key.DirectionUp ||
+                            event.key == androidx.compose.ui.input.key.Key.DirectionDown
+                        ) enterJob?.cancel()
+                        false
+                    }
             )
+        }
+    }
+}
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+private fun TvFocusReturn(groups: List<FocusRequester>) {
+    val sheetOpen = com.rupleide.netfix.data.isActionSheetVisibleGlobal
+    var origin by remember { mutableStateOf<FocusRequester?>(null) }
+    LaunchedEffect(sheetOpen) {
+        if (sheetOpen) {
+            if (origin == null) {
+                origin = groups.firstOrNull { runCatching { it.saveFocusedChild() }.getOrDefault(false) }
+            }
+        } else {
+            val target = origin ?: return@LaunchedEffect
+            delay(160)
+            runCatching { target.restoreFocusedChild() }
+            origin = null
         }
     }
 }
@@ -349,6 +411,8 @@ fun NfTvTwoPane(
 ) {
     val leftWidth = NfTv.LeftPane + NfTv.FocusRoom * 2
     val rightEntry = remember { FocusRequester() }
+    val leftGroup = remember { FocusRequester() }
+    TvFocusReturn(listOf(rightEntry, leftGroup))
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -392,6 +456,7 @@ fun NfTvTwoPane(
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = NfTv.FocusRoom, vertical = NfTv.FocusRoom / 2)
+                    .focusRequester(leftGroup)
                     .focusProperties { exit = { if (it == FocusDirection.Right) rightEntry else FocusRequester.Default } }
                     .focusGroup()
                     .nfEnter(1),
@@ -409,7 +474,7 @@ fun NfTvTwoPane(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .nfScrollFade(rightScroll, edge = 24.dp)
+                    .nfScrollFade(rightScroll, edge = 10.dp)
                     .verticalScroll(rightScroll)
                     .padding(start = NfTv.FocusRoom, end = NfTv.FocusRoom, top = NfTv.FocusRoom / 2, bottom = NfTv.FocusRoom)
                     .focusRequester(rightEntry)

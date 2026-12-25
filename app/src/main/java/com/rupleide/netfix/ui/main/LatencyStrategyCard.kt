@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rupleide.netfix.core.dpibypass.WarpState
 import com.rupleide.netfix.ui.globe.GlobeStatus
 import com.rupleide.netfix.ui.theme.NetFixFonts
 import dev.chrisbanes.haze.HazeState
@@ -113,7 +114,8 @@ fun LatencyStrategyCard(
     onStrategyClick: () -> Unit,
     hazeState: HazeState?,
     modifier: Modifier = Modifier,
-    networkName: String? = null
+    networkName: String? = null,
+    backup: WarpState = WarpState.Off
 ) {
     val animationsEnabled = rememberAnimationsEnabled()
     Row(
@@ -135,8 +137,14 @@ fun LatencyStrategyCard(
                 .background(GlassBorderColor)
         )
         StrategyColumn(
-            strategyName = strategyName,
-            networkName = networkName,
+            strategyName = if (backup.carriesYoutube) "Cloudflare" else strategyName,
+            hint = when {
+                backup == WarpState.Connecting -> "Подключается"
+                backup.carriesYoutube -> "Для YouTube · Сменить"
+                backup == WarpState.Silent -> "Cloudflare не отвечает"
+                networkName != null -> "$networkName · Сменить"
+                else -> "Сменить способ"
+            },
             onClick = onStrategyClick,
             animationsEnabled = animationsEnabled,
             modifier = Modifier.weight(1f)
@@ -237,7 +245,7 @@ private fun LatencyColumn(
 @Composable
 private fun StrategyColumn(
     strategyName: String,
-    networkName: String?,
+    hint: String,
     onClick: () -> Unit,
     animationsEnabled: Boolean,
     modifier: Modifier = Modifier
@@ -252,7 +260,7 @@ private fun StrategyColumn(
             .clickable(
                 interactionSource = null,
                 indication = ripple(),
-                onClickLabel = "Сменить профиль",
+                onClickLabel = "Сменить способ",
                 onClick = {
                     haptics(com.rupleide.netfix.ui.components.NetFixHaptic.Tap)
                     onClick()
@@ -261,7 +269,7 @@ private fun StrategyColumn(
             .padding(horizontal = 16.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        CardLabel("Стратегия")
+        CardLabel("Способ")
         Row(verticalAlignment = Alignment.CenterVertically) {
             AnimatedContent(
                 targetState = strategyName,
@@ -298,9 +306,9 @@ private fun StrategyColumn(
                 modifier = Modifier.size(18.dp)
             )
         }
-        var hintSize by remember(networkName) { mutableStateOf(13f) }
+        var hintSize by remember(hint) { mutableStateOf(13f) }
         Text(
-            text = if (networkName != null) "$networkName · Сменить" else "Сменить профиль",
+            text = hint,
             color = SecondaryText,
             fontFamily = NetFixFonts.Manrope,
             fontWeight = FontWeight.Medium,

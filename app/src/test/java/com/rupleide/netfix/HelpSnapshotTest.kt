@@ -15,6 +15,17 @@ import org.junit.Test
 
 class HelpSnapshotTest {
 
+    @Test
+    fun undoRemovesVideoRecordsAddedAfterTheSnapshot() {
+        val prefs = InMemoryPreferences()
+        prefs.edit().putString("video_group_old", "1").apply()
+        val before = HelpSnapshot.capture(prefs)
+        prefs.edit().putString("video_group_old", "2").putString("video_group_new", "1").apply()
+        HelpSnapshot.restore(prefs, before)
+        assertEquals("1", prefs.getString("video_group_old", null))
+        assertEquals(null, prefs.getString("video_group_new", null))
+    }
+
     private fun userOnV104() = InMemoryPreferences().apply {
         edit()
             .putBoolean("onboarding_completed", true)
@@ -119,6 +130,44 @@ class HelpSnapshotTest {
         HelpSnapshot.save(store, "before", HelpSnapshot.capture(prefs))
 
         assertNull(HelpSnapshot.load(store, "before")!!["tgproxy_cf_priority"])
+    }
+
+    @Test
+    fun excludedAppsAndSiteListAreRolledBack() {
+        val prefs = userOnV104()
+        prefs.edit().putStringSet("excluded_apps", setOf("com.discord")).putString("site_list", "example.com").apply()
+        val before = HashMap(prefs.values)
+        val snapshot = HelpSnapshot.capture(prefs)
+
+        prefs.edit()
+            .putStringSet("excluded_apps", emptySet())
+            .putString("site_list", "example.com\nyoutube.com")
+            .putString("site_list_mode", "only")
+            .apply()
+        HelpSnapshot.restore(prefs, snapshot)
+
+        assertEquals(before, prefs.values)
+    }
+
+    @Test
+    fun videoChoicesReturnTogetherWithTheMethod() {
+        val prefs = userOnV104()
+        prefs.edit()
+            .putString("video_group_wifi:1", "-q5+s -s25+s")
+            .putString("quic_route_wifi:1", "Closed;;1")
+            .putBoolean("byedpi_video_cascade_off_wifi:1", true)
+            .apply()
+        val before = HashMap(prefs.values)
+        val snapshot = HelpSnapshot.capture(prefs)
+
+        prefs.edit()
+            .putString("video_group_wifi:1", "-d1")
+            .remove("quic_route_wifi:1")
+            .remove("byedpi_video_cascade_off_wifi:1")
+            .apply()
+        HelpSnapshot.restore(prefs, snapshot)
+
+        assertEquals(before, prefs.values)
     }
 
     @Test

@@ -269,13 +269,18 @@ object HelpHostCheck {
         return true
     }
 
-    fun check(target: String, dnsServer: String?, socksPort: Int?): HostVerdict {
+    fun check(target: String, dnsServer: String?, socksPort: Int?): HostVerdict = inspect(target, dnsServer, socksPort).verdict
+
+    fun checkResolved(target: String, address: String, socksPort: Int?): HostVerdict = inspectResolved(target, address, socksPort).verdict
+
+    fun inspect(target: String, dnsServer: String?, socksPort: Int?): HostCheck {
         val host = target.substringBefore('/')
-        val address = (if (socksPort != null) resolveThroughNetFix(host, dnsServer) else resolve(host, dnsServer)) ?: return HostVerdict.Blocked
-        return checkResolved(target, address, socksPort)
+        val address = (if (socksPort != null) resolveThroughNetFix(host, dnsServer) else resolve(host, dnsServer))
+            ?: return HostCheck(HostVerdict.Blocked, HostFailure.Dns)
+        return inspectResolved(target, address, socksPort)
     }
 
-    fun checkResolved(target: String, address: String, socksPort: Int?): HostVerdict {
+    fun inspectResolved(target: String, address: String, socksPort: Int?): HostCheck {
         val host = target.substringBefore('/')
         val path = "/" + target.substringAfter('/', "")
         val raw = if (socksPort != null) Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))) else Socket()
@@ -286,7 +291,7 @@ object HelpHostCheck {
             tls.use { socket ->
                 socket.soTimeout = TIMEOUT_MS
                 socket.startHandshake()
-                if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, socket.session)) return HostVerdict.Blocked
+                if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, socket.session)) return HostCheck(HostVerdict.Blocked, HostFailure.Certificate)
                 socket.outputStream.write("GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n".toByteArray())
                 socket.outputStream.flush()
                 val buffer = ByteArray(READ_LIMIT)
@@ -305,14 +310,17 @@ object HelpHostCheck {
                 }
                 val text = String(buffer, 0, total, Charsets.ISO_8859_1)
                 when {
-                    !text.startsWith("HTTP/") -> HostVerdict.Blocked
-                    regionBlockMarkers.any { text.contains(it, ignoreCase = true) } || blockedTraceLocation.containsMatchIn(text) -> HostVerdict.RegionBlocked
-                    !bodyArrives(socket, buffer, total, canReadMore = !timedOut) -> HostVerdict.Blocked
-                    else -> HostVerdict.Ok
+                    !text.startsWith("HTTP/") -> HostCheck(
+                        HostVerdict.Blocked,
+                        if (total > 0) HostFailure.NotHttp else if (timedOut) HostFailure.Timeout else HostFailure.Reset
+                    )
+                    regionBlockMarkers.any { text.contains(it, ignoreCase = true) } || blockedTraceLocation.containsMatchIn(text) -> HostCheck(HostVerdict.RegionBlocked, HostFailure.Region)
+                    !bodyArrives(socket, buffer, total, canReadMore = !timedOut) -> HostCheck(HostVerdict.Blocked, HostFailure.Cut)
+                    else -> HostCheck(HostVerdict.Ok)
                 }
             }
-        } catch (_: Exception) {
-            HostVerdict.Blocked
+        } catch (e: Exception) {
+            HelpFailures.blocked(e)
         } finally {
             try {
                 raw.close()

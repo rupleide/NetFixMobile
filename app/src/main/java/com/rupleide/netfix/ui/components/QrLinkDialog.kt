@@ -68,7 +68,10 @@ fun QrLinkDialog(
     url: String,
     label: String,
     onDismiss: () -> Unit,
-    displayText: String = url
+    displayText: String = url,
+    displayMaxLines: Int? = null,
+    actionLabel: String = "Открыть ссылку",
+    onAction: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val sharedPrefs = remember(context) { context.getSharedPreferences(context.packageName + "_preferences", 0) }
@@ -80,6 +83,15 @@ fun QrLinkDialog(
 
     val openLinkFocusRequester = remember { FocusRequester() }
     val closeFocusRequester = remember { FocusRequester() }
+
+    val runAction: () -> Unit = onAction ?: {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {}
+    }
 
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(150)
@@ -143,7 +155,7 @@ fun QrLinkDialog(
                             text = displayText,
                             color = QrSubtext,
                             fontSize = 14.sp,
-                            maxLines = 1,
+                            maxLines = displayMaxLines ?: 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center
                         )
@@ -151,17 +163,10 @@ fun QrLinkDialog(
                         Spacer(Modifier.height(8.dp))
 
                         QrActionButton(
-                            label = "Открыть ссылку",
+                            label = actionLabel,
                             bold = true,
                             focusRequester = openLinkFocusRequester,
-                            onClick = {
-                                try {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    context.startActivity(intent)
-                                } catch (_: Exception) {}
-                            }
+                            onClick = runAction
                         )
 
                         QrActionButton(
@@ -173,6 +178,7 @@ fun QrLinkDialog(
                 }
             } else {
                 Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
@@ -202,7 +208,7 @@ fun QrLinkDialog(
                         color = QrSubtext,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,
-                        maxLines = 2,
+                        maxLines = displayMaxLines ?: 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 8.dp)
                     )
@@ -214,17 +220,10 @@ fun QrLinkDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         QrActionButton(
-                            label = "Открыть ссылку",
+                            label = actionLabel,
                             bold = true,
                             focusRequester = openLinkFocusRequester,
-                            onClick = {
-                                try {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    context.startActivity(intent)
-                                } catch (_: Exception) {}
-                            }
+                            onClick = runAction
                         )
 
                         QrActionButton(

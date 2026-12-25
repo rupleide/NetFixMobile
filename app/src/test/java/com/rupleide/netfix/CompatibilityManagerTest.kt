@@ -61,6 +61,28 @@ class CompatibilityManagerTest {
     }
 
     @Test
+    fun closedPromptWithoutAnswerIsAskedAgainOnNextLaunch() {
+        val prefs = updatedUser(lastRunVersionCode = 10)
+        prefs.edit()
+            .putString(CompatibilityManager.KEY_BEHAVIOR_VERSION, "1.0.7")
+            .putString(CompatibilityManager.KEY_PROMPTED_UP_TO, "1.0.7")
+            .apply()
+        repeat(2) { assertTrue(CompatibilityManager.shouldPromptAfterUpdate(prefs, 13)) }
+        assertEquals("1.0.7", CompatibilityManager.behaviorVersion(prefs))
+        CompatibilityManager.markPromptShown(prefs, 13)
+        assertFalse(CompatibilityManager.shouldPromptAfterUpdate(prefs, 13))
+        assertEquals("1.0.7", CompatibilityManager.behaviorVersion(prefs))
+    }
+
+    @Test
+    fun choosingBehaviorInSettingsCountsAsAnswer() {
+        val prefs = updatedUser(lastRunVersionCode = 10)
+        com.rupleide.netfix.ui.components.CompatibilitySettingsState(prefs).applyBehaviorVersion("1.0.7")
+        assertFalse(CompatibilityManager.shouldPromptAfterUpdate(prefs, com.rupleide.netfix.BuildConfig.VERSION_CODE))
+        assertEquals("1.0.7", CompatibilityManager.behaviorVersion(prefs))
+    }
+
+    @Test
     fun userAskedForOlderFeatureSetIsAskedWhenNewerFeaturesShip() {
         val prefs = updatedUser()
         prefs.edit()
@@ -125,8 +147,8 @@ class CompatibilityManagerTest {
 
     @Test
     fun behaviorChoicesStartFromBaseline() {
-        assertEquals(listOf("1.0.4", "1.0.5", "1.0.6", "1.0.7"), CompatibilityManager.behaviorChoices)
-        assertEquals("1.0.7", CompatibilityManager.latestVersion)
+        assertEquals(listOf("1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8"), CompatibilityManager.behaviorChoices)
+        assertEquals("1.0.8", CompatibilityManager.latestVersion)
     }
 
     @Test
@@ -222,7 +244,7 @@ class CompatibilityManagerTest {
 
     @Test
     fun featuresAreGroupedByVersion() {
-        assertEquals(listOf("1.0.5", "1.0.6", "1.0.7"), CompatFeature.versions)
+        assertEquals(listOf("1.0.5", "1.0.6", "1.0.7", "1.0.8"), CompatFeature.versions)
         val hotfix = listOf(CompatFeature.TgProxyCfFront, CompatFeature.TgProxyDefaultDc, CompatFeature.TgProxyCfPlain, CompatFeature.ScanSecureResolve)
         val v107 = listOf(
             CompatFeature.TgProxyCfFirst, CompatFeature.TgProxyCfFailover, CompatFeature.TunnelDnsForAi,
@@ -234,8 +256,10 @@ class CompatibilityManagerTest {
             CompatFeature.ScanVideoFinalists, CompatFeature.HonestAiCheck, CompatFeature.CommunityStrategies,
             CompatFeature.YtdlnisInBypass, CompatFeature.NoDpiTubeOutsideVpn
         )
-        assertEquals(CompatFeature.entries - hotfix.toSet() - v107.toSet(), CompatFeature.inVersion("1.0.5"))
+        val v108 = listOf(CompatFeature.CleanRestart, CompatFeature.RestartAfterNetworkLoss, CompatFeature.StrictPageCheck, CompatFeature.VideoInCheck, CompatFeature.LiveVideoHosts, CompatFeature.FastScan, CompatFeature.StrategyPerOperator, CompatFeature.QualityWatch, CompatFeature.UdpThroughStrategy, CompatFeature.PlainStrategy, CompatFeature.QuicByMeasure, CompatFeature.VideoGroupPick, CompatFeature.MoreUserStrategies, CompatFeature.CoverAddresses, CompatFeature.MoreVideoApps, CompatFeature.SponsorBlockDirect, CompatFeature.SteadyNetwork, CompatFeature.RestartOnMainNetwork, CompatFeature.ScanSize, CompatFeature.OwnMethodForVideo, CompatFeature.CalmCore, CompatFeature.FreshStrategyList, CompatFeature.TgEarlyRetry, CompatFeature.TgFasterFallback, CompatFeature.MoreAiSites, CompatFeature.DnsBackupList, CompatFeature.AllExceptApps, CompatFeature.SiteList, CompatFeature.MoreBypassApps, CompatFeature.VideoGreeting, CompatFeature.VideoQueueChoice, CompatFeature.VideoSilentServers, CompatFeature.WarpForYoutube)
+        assertEquals(CompatFeature.entries - hotfix.toSet() - v107.toSet() - v108.toSet(), CompatFeature.inVersion("1.0.5"))
         assertEquals(hotfix, CompatFeature.inVersion("1.0.6"))
         assertEquals(v107, CompatFeature.inVersion("1.0.7"))
+        assertEquals(v108, CompatFeature.inVersion("1.0.8"))
     }
 }

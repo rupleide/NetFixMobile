@@ -18,7 +18,7 @@ import java.util.TimeZone
 object BetaExpiry {
     const val RELEASES_PAGE = "https://github.com/rupleide/NetFixMobile/releases/latest"
 
-    private const val PREFS_NAME = "netfix_beta_clock"
+    internal const val PREFS_NAME = "netfix_beta_clock"
     private const val KEY_HIGH_WATER = "high_water_ms"
     private const val KEY_TRUSTED_NOW = "trusted_now_ms"
     private const val KEY_TRUSTED_ELAPSED = "trusted_elapsed_ms"

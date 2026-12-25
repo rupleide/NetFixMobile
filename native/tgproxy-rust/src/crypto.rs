@@ -97,6 +97,14 @@ impl MsgSplitter {
         })
     }
 
+    pub fn proto_tag(&self) -> u32 {
+        match self.proto_type {
+            PROTO_INTERMEDIATE => 0xEEEEEEEE,
+            PROTO_PADDED_INTERMEDIATE => 0xDDDDDDDD,
+            _ => 0xEFEFEFEF,
+        }
+    }
+
     pub fn split(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> {
         if chunk.is_empty() {
             return Vec::new();

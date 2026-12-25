@@ -56,6 +56,7 @@ class AppBanner(val title: String, val text: String, val durationMs: Long = 6000
 var appBannerGlobal by mutableStateOf<AppBanner?>(null)
 val helpScreenVisibleGlobal = mutableStateOf(false)
 var whatsNewRequestGlobal by mutableStateOf<String?>(null)
+var youtubeSettingsRequestGlobal by mutableStateOf(false)
 var settingsSectionRequestGlobal by mutableStateOf<Int?>(null)
 var settingHighlightGlobal by mutableStateOf<String?>(null)
 var settingHighlightRequestedAtGlobal = 0L

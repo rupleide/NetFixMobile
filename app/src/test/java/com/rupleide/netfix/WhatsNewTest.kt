@@ -29,6 +29,9 @@ class WhatsNewTest {
         assertTrue(WhatsNew.isNew(WhatsNewIds.SHARE_107, "1.0.7"))
         assertTrue(WhatsNew.isNew(WhatsNewIds.TG_FAILOVER, "1.0.7"))
         assertTrue(WhatsNew.isNew(WhatsNewIds.TV_YOUTUBE_107, "1.0.7"))
+        assertTrue(WhatsNew.isNew(WhatsNewIds.ROUTE_108, "1.0.8"))
+        assertFalse(WhatsNew.isNew(WhatsNewIds.ROUTE_108, "1.0.7"))
+        assertEquals("1.0.8", WhatsNew.releases.first().version)
     }
 
     @Test
@@ -45,7 +48,7 @@ class WhatsNewTest {
     @Test
     fun rootOpensFineTuningRow() {
         assertEquals(WhatsNewIds.TELEGRAM, WhatsNew.settingRowFor(WhatsNewIds.ROOT))
-        assertEquals(WhatsNewIds.TUNNEL_DNS, WhatsNew.settingRowFor(WhatsNewIds.TUNNEL_DNS))
+        assertEquals(WhatsNewIds.DNS_108, WhatsNew.settingRowFor(WhatsNewIds.TUNNEL_DNS))
     }
 
     @Test
@@ -67,5 +70,15 @@ class WhatsNewTest {
                 if (item.target != WhatsNewTarget.None) assertTrue(item.id, item.openLabel.isNotBlank())
             }
         }
+    }
+
+    @Test
+    fun olderSectionsHaveNoBadgeButStayInTheList() {
+        listOf(WhatsNewIds.HELP_108, WhatsNewIds.DNS_108, WhatsNewIds.COMPAT).forEach { id ->
+            assertTrue(id, WhatsNew.isNew(id, "1.0.8"))
+            assertFalse(id, WhatsNew.hasBadge(id, "1.0.8"))
+        }
+        assertTrue(WhatsNew.hasBadge(WhatsNewIds.ROUTE_108, "1.0.8"))
+        assertFalse(WhatsNew.hasBadge(WhatsNewIds.ROUTE_108, "1.0.7"))
     }
 }

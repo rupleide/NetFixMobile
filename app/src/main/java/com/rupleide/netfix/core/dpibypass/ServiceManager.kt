@@ -53,6 +53,7 @@ object ServiceManager {
             RootDpiService::class.java to RootDpiService.isAlive,
         )) {
             if (!service.second) continue
+            Log.i(TAG, "Запрошена остановка обхода")
             try {
                 context.startService(Intent(context, service.first).setAction(STOP_ACTION))
             } catch (e: IllegalStateException) {

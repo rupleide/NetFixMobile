@@ -2,6 +2,7 @@ pub mod cffront;
 pub mod cfproxy;
 pub mod config;
 pub mod crypto;
+pub mod early;
 pub mod proxy;
 pub mod ws;
 pub mod balancer;
@@ -306,6 +307,16 @@ pub extern "C" fn SetTgCfFirst(enabled: c_int) {
 #[unsafe(no_mangle)]
 pub extern "C" fn SetTgCfFailover(enabled: c_int) {
     TG_CF_FAILOVER.store(enabled != 0, Ordering::Relaxed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn SetTgEarlyRetry(enabled: c_int) {
+    TG_EARLY_RETRY.store(enabled != 0, Ordering::Relaxed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn SetTgFasterFallback(enabled: c_int) {
+    TG_FASTER_FALLBACK.store(enabled != 0, Ordering::Relaxed);
 }
 
 /// # Safety

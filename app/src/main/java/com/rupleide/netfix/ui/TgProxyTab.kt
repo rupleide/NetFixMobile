@@ -15,6 +15,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -36,6 +38,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -65,8 +69,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.rupleide.netfix.ui.components.NfHeroTone
+import com.rupleide.netfix.ui.components.NfHeroFact
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.rupleide.netfix.core.debug.AppDebugManager
+import com.rupleide.netfix.core.tgproxy.TgLogReport
+import com.rupleide.netfix.core.tgproxy.TgProxyAddresses
 import com.rupleide.netfix.core.tgproxy.TgProxyController
 import com.rupleide.netfix.ui.components.BypassGuard
 import com.rupleide.netfix.ui.components.Nf
@@ -138,6 +153,9 @@ fun TgProxyTab(
         )
     }
     var reconnecting by remember { mutableStateOf(false) }
+    var loggingEnabled by remember { mutableStateOf(AppDebugManager.isLoggingEnabled()) }
+    var savingLog by remember { mutableStateOf(false) }
+    var socksAddress by remember { mutableStateOf(TgProxyAddresses.socksAddress(context)) }
     var dcAddressesBusy by remember { mutableStateOf(false) }
     var dcAddressesStatus by remember { mutableStateOf(dcAddressesLine(context, null)) }
 
@@ -169,6 +187,8 @@ fun TgProxyTab(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val badSamples = ArrayDeque<Long>()
             while (true) {
+                loggingEnabled = AppDebugManager.isLoggingEnabled()
+                socksAddress = TgProxyAddresses.socksAddress(context)
                 latency = withContext(Dispatchers.IO) {
                     TgProxyController.measureLatency(TgProxyController.DEFAULT_BIND_IP, currentPort)
                 }
@@ -251,7 +271,30 @@ fun TgProxyTab(
     }
 
     val statusCardContent: @Composable () -> Unit = {
-        NfStatusCard(
+        if (!LocalIsTv.current) com.rupleide.netfix.ui.components.NfHeroCard(
+            icon = androidx.compose.ui.res.painterResource(com.rupleide.netfix.R.drawable.ic_telegram),
+            tone = if (isWorking) NfHeroTone.Good else if (isChecking) NfHeroTone.Busy else NfHeroTone.Calm,
+            title = statusTitle,
+            subtitle = when {
+                !portValid -> "Исправьте порт в «Подключении»"
+                isChecking -> "Запускаем прокси"
+                isWorking && portMovedFrom > 0 -> "Порт $portMovedFrom занят. Откройте Telegram, чтобы обновить адрес"
+                isWorking -> "Telegram не подключился? Откройте его кнопкой ниже"
+                else -> "Включите NetFix на главном экране"
+            },
+            modifier = Modifier.nfEnter(1)
+        ) {
+            val roomy = androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1f || !compactButtons
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NfSoftButton(
+                    text = if (roomy) "Открыть в Telegram" else "Открыть",
+                    enabled = isWorking,
+                    modifier = Modifier.weight(if (roomy) 1.72f else 1f),
+                    onClick = { openInTelegram() }
+                )
+                NfSoftButton(text = "Ссылка", enabled = portValid, modifier = Modifier.weight(1f), onClick = { copyLink() })
+            }
+        } else NfStatusCard(
             dotColor = dotColor,
             title = statusTitle,
             rightText = rightText,
@@ -272,7 +315,7 @@ fun TgProxyTab(
                         NfSlotText("Запускаем прокси", Nf.Text)
                     }
                     isWorking && portMovedFrom > 0 -> NfSlotText(
-                        "Порт $portMovedFrom занят, нажмите «Открыть»",
+                        "Порт $portMovedFrom занят, нажмите «Открыть в Telegram»",
                         Nf.Text
                     )
                     isWorking -> NfSlotText(
@@ -315,149 +358,256 @@ fun TgProxyTab(
         }
     }
 
-    val sectionsContent: @Composable ColumnScope.() -> Unit = {
-        NfSection(title = "Подключение", modifier = Modifier.nfEnter(2), cardPadding = 16.dp) {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                com.rupleide.netfix.ui.components.NfRow(
-                    title = "Переподключить прокси",
-                    newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TG_RECONNECT_107,
-                    subtitle = if (isWorking) "Если Telegram завис на «Подключении»" else "Доступно, когда прокси работает",
-                    icon = Icons.Default.Refresh,
-                    enabled = isWorking && !reconnecting,
-                    onClick = {
-                        if (reconnecting) return@NfRow
-                        reconnecting = true
-                        com.rupleide.netfix.core.debug.AppDebugManager.log("Прокси Telegram: переподключение по кнопке")
-                        TgProxyController.reconnectFresh(context) { ok ->
-                            mainHandler.post {
-                                reconnecting = false
-                                Toast.makeText(
-                                    context,
-                                    if (ok) "Прокси переподключён" else "Не получилось переподключить",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                    },
-                    trailing = { com.rupleide.netfix.ui.components.NfValueTrailing(if (reconnecting) "…" else "Заново") }
+    val onTv = LocalIsTv.current
+    val portField: @Composable (Modifier) -> Unit = { fieldModifier ->
+        NfInputField(
+            value = port,
+            modifier = fieldModifier,
+            trailing = if (onTv) null else {
+                { Icon(Icons.Default.Edit, contentDescription = null, tint = Nf.TextSub, modifier = Modifier.padding(end = 4.dp).size(14.dp)) }
+            },
+            onValueChange = { value ->
+                if (BypassGuard.isActive()) {
+                    BypassGuard.askToStop()
+                    return@NfInputField
+                }
+                val filtered = value.filter { it.isDigit() }
+                if (filtered.length <= 5) {
+                    port = filtered
+                    val newPort = filtered.toIntOrNull()
+                    if (newPort != null && newPort in MIN_PORT..MAX_PORT) {
+                        TgProxyController.setPort(context, newPort)
+                        com.rupleide.netfix.core.debug.AppDebugManager.log("Изменен порт TG прокси: $newPort")
+                    }
+                }
+            },
+            placeholder = "Порт",
+            isError = portError,
+            keyboardType = KeyboardType.Number
+        )
+    }
+    val poolSelector: @Composable (Modifier) -> Unit = { selectorModifier ->
+        NfSegmented(
+            options = listOf("2", "4", "6"),
+            selectedIndex = listOf(2, 4, 6).indexOf(poolSize).coerceAtLeast(0),
+            modifier = selectorModifier,
+            onSelect = { index ->
+                BypassGuard.guarded {
+                    val size = listOf(2, 4, 6)[index]
+                    poolSize = size
+                    TgProxyController.setPoolSize(context, size)
+                }
+            }
+        )
+    }
+    val poolField: @Composable () -> Unit = {
+        NfFieldBlock(label = "Пул WebSocket-соединений", modifier = Modifier.padding(10.dp)) { poolSelector(Modifier) }
+    }
+
+    val reconnectRow: @Composable () -> Unit = {
+        com.rupleide.netfix.ui.components.NfRow(
+            title = "Переподключить прокси",
+            newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TG_RECONNECT_107,
+            subtitle = if (isWorking) "Если Telegram завис на «Подключении»" else "Доступно, когда прокси работает",
+            icon = Icons.Default.Refresh,
+            enabled = isWorking && !reconnecting,
+            onClick = {
+                if (reconnecting) return@NfRow
+                reconnecting = true
+                com.rupleide.netfix.core.debug.AppDebugManager.log("Прокси Telegram: переподключение по кнопке")
+                TgProxyController.reconnectFresh(context) { ok ->
+                    mainHandler.post {
+                        reconnecting = false
+                        Toast.makeText(
+                            context,
+                            if (ok) "Прокси переподключён" else "Не получилось переподключить",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            },
+            trailing = { com.rupleide.netfix.ui.components.NfValueTrailing(if (reconnecting) "…" else "Заново") }
+        )
+    }
+
+    val logsRow: @Composable () -> Unit = {
+        com.rupleide.netfix.ui.components.NfRow(
+            title = "Логи Telegram",
+            newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.FIXES_108,
+            subtitle = if (loggingEnabled) "Файл .txt в «Загрузки». Ключ и адреса скрыты" else "Запись логов выключена. Включите и повторите проблему",
+            icon = Icons.Default.Description,
+            onClick = {
+                if (savingLog) return@NfRow
+                val appContext = context.applicationContext
+                if (!AppDebugManager.isLoggingEnabled()) {
+                    AppDebugManager.setEnabled(appContext, true)
+                    loggingEnabled = true
+                    Toast.makeText(appContext, "Запись включена", Toast.LENGTH_SHORT).show()
+                    return@NfRow
+                }
+                savingLog = true
+                Thread {
+                    val message = TgLogReport.save(appContext)
+                    mainHandler.post {
+                        savingLog = false
+                        Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
+                    }
+                }.start()
+            },
+            trailing = {
+                com.rupleide.netfix.ui.components.NfValueTrailing(
+                    when {
+                        savingLog -> "…"
+                        loggingEnabled -> "Сохранить"
+                        else -> "Включить"
+                    }
                 )
+            }
+        )
+    }
 
+    val plainTlsRow: @Composable () -> Unit = {
+        NfSwitchRow(
+            title = "Cloudflare без TLS",
+            icon = if (onTv) null else Icons.Default.Lock,
+            newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TG_BLOCKS,
+            subtitle = if (onTv) "Подключаться через порт 80, если не вышло, то как обычно. Помогает, когда оператор режет Cloudflare" else "Если оператор режет Cloudflare",
+            checked = cfPlain,
+            onCheckedChange = { checked ->
+                BypassGuard.guarded {
+                    cfPlain = checked
+                    val prefs = context.getSharedPreferences(context.packageName + "_preferences", android.content.Context.MODE_PRIVATE)
+                    com.rupleide.netfix.core.compat.CompatibilityManager.setFeature(prefs, com.rupleide.netfix.core.compat.CompatFeature.TgProxyCfPlain, checked)
+                    TgProxyController.restartAsync(context)
+                }
+            }
+        )
+    }
+
+    val connectionSection: @Composable () -> Unit = {
+        ProxyPart(title = "Подключение", order = 2) {
+            if (onTv) {
+                reconnectRow()
                 NfDivider()
+            }
 
+            if (onTv) {
                 NfFieldBlock(
                     label = "Порт подключения",
+                    modifier = Modifier.padding(10.dp),
                     isError = portError,
-                    help = if (portError) "Порт должен быть от $MIN_PORT до $MAX_PORT" else null
-                ) {
-                    NfInputField(
-                        value = port,
-                        onValueChange = { value ->
-                            if (BypassGuard.isActive()) {
-                                BypassGuard.notifyBlocked(context)
-                                return@NfInputField
-                            }
-                            val filtered = value.filter { it.isDigit() }
-                            if (filtered.length <= 5) {
-                                port = filtered
-                                val newPort = filtered.toIntOrNull()
-                                if (newPort != null && newPort in MIN_PORT..MAX_PORT) {
-                                    TgProxyController.setPort(context, newPort)
-                                    com.rupleide.netfix.core.debug.AppDebugManager.log("Изменен порт TG прокси: $newPort")
-                                }
-                            }
-                        },
-                        placeholder = "Порт",
-                        isError = portError,
-                        keyboardType = KeyboardType.Number
+                    help = if (portError) "Порт должен быть от $MIN_PORT до $MAX_PORT" else TgProxyAddresses.note(
+                        "${TgProxyController.DEFAULT_BIND_IP}:${portNumber ?: TgProxyController.DEFAULT_PORT}",
+                        socksAddress
                     )
+                ) {
+                    portField(Modifier)
                 }
+            } else {
+                com.rupleide.netfix.ui.components.NfRow(
+                    title = "Порт подключения",
+                    titleColor = if (portError) Nf.RedText else Nf.Text,
+                    subtitle = if (portError) "Порт должен быть от $MIN_PORT до $MAX_PORT" else "Адрес для Telegram: ${TgProxyController.DEFAULT_BIND_IP}:${portNumber ?: TgProxyController.DEFAULT_PORT}",
+                    icon = Icons.Default.Link,
+                    trailing = { portField(Modifier.width(96.dp)) }
+                )
+                NfDivider()
+                com.rupleide.netfix.ui.components.NfRow(
+                    title = "Запас соединений",
+                    subtitle = "Сколько держать наготове",
+                    icon = Icons.Default.Tune,
+                    modifier = Modifier.heightIn(min = 82.dp)
+                )
+                poolSelector(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 16.dp))
+            }
 
-                NfSwitchRow(
-                    title = "Автовыбор IP-адресов DC",
-                    subtitle = "Использовать встроенные адреса Telegram",
-                    checked = isDcAuto,
-                    onCheckedChange = { checked ->
-                        if (BypassGuard.isActive()) {
-                            BypassGuard.notifyBlocked(context)
-                            return@NfSwitchRow
-                        }
+            NfDivider()
+
+            NfSwitchRow(
+                title = "Автовыбор адресов DC",
+                icon = Icons.Default.Dns,
+                subtitle = if (onTv) "Использовать встроенные адреса Telegram" else "Выключите, чтобы вписать свои",
+                checked = isDcAuto,
+                onCheckedChange = { checked ->
+                    BypassGuard.guarded {
                         isDcAuto = checked
                         if (checked) {
                             dcIps = ""
                             TgProxyController.setDcIps(context, "")
                         }
                     }
-                )
+                }
+            )
 
-                if (isDcAuto && dcAddressesFeature) {
-                    com.rupleide.netfix.ui.components.NfRow(
-                        title = "Адреса Telegram",
-                        newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TG_DC_ADDRESSES,
-                        subtitle = dcAddressesStatus,
-                        icon = Icons.Default.Refresh,
-                        onClick = {
-                            if (dcAddressesBusy) return@NfRow
-                            dcAddressesBusy = true
-                            dcAddressesStatus = "Проверяю на GitHub…"
-                            TgProxyController.refreshDcAddressesInBackground(context, force = true) { result ->
-                                mainHandler.post {
-                                    dcAddressesBusy = false
-                                    dcAddressesStatus = dcAddressesLine(context, result)
-                                }
+            if (isDcAuto && dcAddressesFeature) {
+                NfDivider()
+                com.rupleide.netfix.ui.components.NfRow(
+                    title = "Адреса Telegram",
+                    newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TG_DC_ADDRESSES,
+                    subtitle = dcAddressesStatus,
+                    icon = Icons.Default.Refresh,
+                    onClick = {
+                        if (dcAddressesBusy) return@NfRow
+                        dcAddressesBusy = true
+                        dcAddressesStatus = "Проверяю на GitHub…"
+                        TgProxyController.refreshDcAddressesInBackground(context, force = true) { result ->
+                            mainHandler.post {
+                                dcAddressesBusy = false
+                                dcAddressesStatus = dcAddressesLine(context, result)
                             }
+                        }
+                    },
+                    trailing = { com.rupleide.netfix.ui.components.NfValueTrailing(if (dcAddressesBusy) "…" else "Обновить") }
+                )
+            }
+
+            if (!isDcAuto) {
+                NfFieldBlock(label = "IP-адреса DC", modifier = Modifier.padding(10.dp), help = "Формат: номер DC и адрес, через запятую") {
+                    NfInputField(
+                        value = dcIps,
+                        onValueChange = { value ->
+                            if (BypassGuard.isActive()) {
+                                BypassGuard.askToStop()
+                                return@NfInputField
+                            }
+                            dcIps = value
+                            TgProxyController.setDcIps(context, value)
                         },
-                        trailing = { com.rupleide.netfix.ui.components.NfValueTrailing(if (dcAddressesBusy) "…" else "Обновить") }
+                        placeholder = "2:ip,4:ip",
+                        monospace = true
                     )
                 }
+            }
 
-                if (!isDcAuto) {
-                    NfFieldBlock(label = "IP-адреса DC", help = "Формат: номер DC и адрес, через запятую") {
-                        NfInputField(
-                            value = dcIps,
-                            onValueChange = { value ->
-                                if (BypassGuard.isActive()) {
-                                    BypassGuard.notifyBlocked(context)
-                                    return@NfInputField
-                                }
-                                dcIps = value
-                                TgProxyController.setDcIps(context, value)
-                            },
-                            placeholder = "2:ip,4:ip",
-                            monospace = true
-                        )
-                    }
-                }
-
+            if (onTv) {
                 NfDivider()
-
-                NfFieldBlock(label = "Пул WebSocket-соединений") {
-                    NfSegmented(
-                        options = listOf("2", "4", "6"),
-                        selectedIndex = listOf(2, 4, 6).indexOf(poolSize).coerceAtLeast(0),
-                        onSelect = { index ->
-                            if (BypassGuard.isActive()) {
-                                BypassGuard.notifyBlocked(context)
-                                return@NfSegmented
-                            }
-                            val size = listOf(2, 4, 6)[index]
-                            poolSize = size
-                            TgProxyController.setPoolSize(context, size)
-                        },
-                        indicatorColor = Nf.Blue,
-                        selectedTextColor = Color.White
+                poolField()
+                NfDivider()
+                logsRow()
+            } else {
+                NfDivider()
+                plainTlsRow()
+                TgProxyAddresses.socksNote(socksAddress)?.let { note ->
+                    Text(
+                        text = note,
+                        color = Nf.TextSub,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 12.dp)
                     )
                 }
             }
         }
+    }
 
-        if (stage >= 1) {
-        NfSection(
+    val keySection: @Composable () -> Unit = {
+        ProxyPart(
             title = "Безопасность",
-            modifier = Modifier.nfEnter(3),
+            order = 3,
             cardPadding = 16.dp,
             note = if (confirmRegenerate) "Старые ссылки на прокси перестанут работать." else null
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier = if (onTv) Modifier else Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 NfFieldBlock(label = "Секретный ключ") {
                     NfInputField(
                         value = secretKey,
@@ -489,18 +639,18 @@ fun TgProxyTab(
                     )
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NfSoftButton(
+                    if (onTv) NfSoftButton(
                         text = "Копировать",
                         modifier = Modifier.weight(1f),
                         onClick = { copyLink() }
                     )
                     NfSoftButton(
-                        text = if (confirmRegenerate) "Точно пересоздать?" else "Пересоздать",
+                        text = if (confirmRegenerate) "Точно пересоздать?" else if (onTv) "Пересоздать" else "Пересоздать ключ",
                         style = if (confirmRegenerate) NfButtonStyle.DangerSolid else NfButtonStyle.Secondary,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             if (BypassGuard.isActive()) {
-                                BypassGuard.notifyBlocked(context)
+                                BypassGuard.askToStop()
                                 confirmRegenerate = false
                                 return@NfSoftButton
                             }
@@ -515,69 +665,124 @@ fun TgProxyTab(
                     )
                 }
             }
+            if (!onTv) {
+                NfDivider()
+                logsRow()
+            }
         }
+    }
 
+    val cloudflareSection: @Composable () -> Unit = {
         NfSection(
-            title = "Cloudflare CDN Proxy",
-            modifier = Modifier.nfEnter(4),
-            note = "Задержка и состояние прокси показаны в карточке вверху экрана."
+            title = if (onTv) "Cloudflare CDN Proxy" else "Cloudflare для Telegram",
+            modifier = Modifier.nfEnter(if (onTv) 4 else 2),
+            note = if (onTv) "Задержка и состояние прокси показаны в карточке вверху экрана." else null
         ) {
             NfSwitchRow(
-                title = "Использовать Cloudflare CDN",
-                subtitle = "Туннелирование трафика через Cloudflare",
+                title = if (onTv) "Использовать Cloudflare CDN" else "Telegram через Cloudflare",
+                icon = if (onTv) null else Icons.Default.Cloud,
+                subtitle = if (onTv) "Туннелирование трафика через Cloudflare" else "Когда прямой путь закрыт",
                 checked = cfEnabled,
                 onCheckedChange = { checked ->
-                    if (BypassGuard.isActive()) {
-                        BypassGuard.notifyBlocked(context)
-                        return@NfSwitchRow
+                    BypassGuard.guarded {
+                        cfEnabled = checked
+                        TgProxyController.setCfEnabled(context, checked)
                     }
-                    cfEnabled = checked
-                    TgProxyController.setCfEnabled(context, checked)
                 }
             )
             NfDivider()
             NfSwitchRow(
                 title = "Приоритет Cloudflare",
+                icon = if (onTv) null else Icons.Default.Bolt,
                 newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TG_FAILOVER,
-                subtitle = "Приоритетное использование CDN адресов",
+                subtitle = "Сначала через него, потом напрямую",
                 checked = cfPriority,
                 onCheckedChange = { checked ->
-                    if (BypassGuard.isActive()) {
-                        BypassGuard.notifyBlocked(context)
-                        return@NfSwitchRow
+                    BypassGuard.guarded {
+                        cfPriority = checked
+                        TgProxyController.setCfPriority(context, checked)
                     }
-                    cfPriority = checked
-                    TgProxyController.setCfPriority(context, checked)
                 }
             )
             NfDivider()
-            NfSwitchRow(
-                title = "Cloudflare без TLS",
-                newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.TG_BLOCKS,
-                subtitle = "Подключаться через порт 80, если не вышло, то как обычно. Помогает, когда оператор режет Cloudflare",
-                checked = cfPlain,
-                onCheckedChange = { checked ->
-                    if (BypassGuard.isActive()) {
-                        BypassGuard.notifyBlocked(context)
-                        return@NfSwitchRow
-                    }
-                    cfPlain = checked
-                    val prefs = context.getSharedPreferences(context.packageName + "_preferences", android.content.Context.MODE_PRIVATE)
-                    com.rupleide.netfix.core.compat.CompatibilityManager.setFeature(prefs, com.rupleide.netfix.core.compat.CompatFeature.TgProxyCfPlain, checked)
-                    TgProxyController.restartAsync(context)
-                }
-            )
-            NfDivider()
+            if (onTv) {
+                plainTlsRow()
+                NfDivider()
+            }
             com.rupleide.netfix.ui.components.NfRow(
                 title = "Серверы Cloudflare",
                 newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.CF_SERVERS,
-                subtitle = cfPinned?.let { "Закреплён $it" } ?: "Проверить, какие работают, и выбрать",
+                subtitle = cfPinned?.let { "Закреплён $it" } ?: if (onTv) "Проверить, какие работают, и выбрать" else "Проверить и выбрать",
                 icon = Icons.Default.Refresh,
                 onClick = { showCfServers = true },
                 trailing = { com.rupleide.netfix.ui.components.NfValueTrailing(if (cfPinned == null) "Авто" else "Свой") },
-                modifier = Modifier.focusProperties { down = navBarFocusRequester }
+                modifier = if (onTv) Modifier.focusProperties { down = navBarFocusRequester } else Modifier
             )
         }
+    }
+
+    var openPart by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val connectionOpen = openPart == PART_CONNECTION || portError
+    val keyOpen = openPart == PART_KEY
+    val highlighted = com.rupleide.netfix.data.settingHighlightGlobal
+    LaunchedEffect(highlighted) {
+        if (!onTv && highlighted in connectionIds) openPart = PART_CONNECTION
+    }
+    val revealPx = with(density) { 280.dp.toPx() }
+    var tappedOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(openPart) {
+        if (openPart == null || !tappedOpen) return@LaunchedEffect
+        tappedOpen = false
+        delay(280L)
+        scrollState.animateScrollBy(revealPx)
+    }
+    val toggle: (String) -> Unit = { part ->
+        tappedOpen = openPart != part
+        openPart = if (openPart == part) null else part
+    }
+
+    val sectionsContent: @Composable ColumnScope.() -> Unit = {
+        if (onTv) {
+            connectionSection()
+            if (stage >= 1) {
+                keySection()
+                cloudflareSection()
+            }
+        } else {
+            androidx.compose.runtime.CompositionLocalProvider(com.rupleide.netfix.ui.components.LocalNfScrollToHighlight provides true) {
+                cloudflareSection()
+                NfSection(title = null, modifier = Modifier.nfEnter(3)) {
+                    reconnectRow()
+                    NfDivider()
+                    com.rupleide.netfix.ui.components.NfFoldRow(
+                        title = "Подключение",
+                        subtitle = "Порт, запас соединений, адреса",
+                        open = connectionOpen,
+                        onToggle = { toggle(PART_CONNECTION) }
+                    )
+                    com.rupleide.netfix.ui.components.NfFold(connectionOpen) {
+                        Column {
+                            NfDivider()
+                            connectionSection()
+                        }
+                    }
+                    NfDivider()
+                    com.rupleide.netfix.ui.components.NfFoldRow(
+                        title = "Ключ и логи",
+                        subtitle = "Секретный ключ и файл для поддержки",
+                        open = keyOpen,
+                        icon = Icons.Default.Lock,
+                        onToggle = { toggle(PART_KEY) },
+                        modifier = if (keyOpen) Modifier else Modifier.focusProperties { down = navBarFocusRequester }
+                    )
+                    com.rupleide.netfix.ui.components.NfFold(keyOpen) {
+                        Column {
+                            NfDivider()
+                            keySection()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -632,14 +837,48 @@ fun TgProxyTab(
     }
 }
 
+private const val PART_CONNECTION = "connection"
+private const val PART_KEY = "key"
+
+private val connectionIds = setOf(
+    com.rupleide.netfix.core.whatsnew.WhatsNewIds.TG_DC_ADDRESSES,
+    com.rupleide.netfix.core.whatsnew.WhatsNewIds.TG_BLOCKS
+)
+
+@Composable
+private fun ProxyPart(
+    title: String,
+    order: Int,
+    cardPadding: androidx.compose.ui.unit.Dp = 6.dp,
+    note: String? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    if (LocalIsTv.current) {
+        NfSection(title = title, modifier = Modifier.nfEnter(order), cardPadding = cardPadding, note = note, content = content)
+        return
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        content()
+        if (note != null) {
+            Text(
+                text = note,
+                color = Nf.TextSub,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 12.dp)
+            )
+        }
+    }
+}
+
 private fun dcAddressesLine(context: Context, result: com.rupleide.netfix.core.tgproxy.DcAddressesRefresh?): String {
     val shown = com.rupleide.netfix.core.tgproxy.TgDcAddresses.current(context).split(',').joinToString(", ")
     val checkedAt = com.rupleide.netfix.core.tgproxy.TgDcAddresses.checkedAt(context)
-    val whenText = if (checkedAt > 0) "проверено " + java.text.SimpleDateFormat("d MMM, HH:mm", java.util.Locale("ru")).format(java.util.Date(checkedAt)) else "встроенные"
+    val whenText = if (checkedAt > 0) "проверено " + java.text.SimpleDateFormat("d MMM", java.util.Locale("ru")).format(java.util.Date(checkedAt)) else "встроенные"
     return when (result) {
         com.rupleide.netfix.core.tgproxy.DcAddressesRefresh.Updated -> "Обновлены: $shown"
         com.rupleide.netfix.core.tgproxy.DcAddressesRefresh.Same -> "Актуальные: $shown"
-        com.rupleide.netfix.core.tgproxy.DcAddressesRefresh.Failed -> "GitHub недоступен, оставил $shown"
+        com.rupleide.netfix.core.tgproxy.DcAddressesRefresh.Failed -> "GitHub недоступен, остались прежние"
         null -> "$shown · $whenText"
     }
 }

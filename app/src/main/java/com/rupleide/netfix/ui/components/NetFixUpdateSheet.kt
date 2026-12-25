@@ -111,6 +111,7 @@ fun NetFixUpdateSheet(
 
     val updateFocusRequester = remember { FocusRequester() }
     val laterFocusRequester = remember { FocusRequester() }
+    val pageFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(visible) {
         if (visible && !isDownloading) {
@@ -280,6 +281,13 @@ fun NetFixUpdateSheet(
                                     focusRequester = updateFocusRequester,
                                     onClick = onUpdate
                                 )
+                                if (errorMessage != null) {
+                                    UpdateActionButton(
+                                        label = "Страница выпуска",
+                                        focusRequester = pageFocusRequester,
+                                        onClick = { openReleasePage(context) }
+                                    )
+                                }
                                 Spacer(Modifier.height(4.dp))
                                 UpdateCloseButton(
                                     label = "Позже",
@@ -373,6 +381,13 @@ fun NetFixUpdateSheet(
                                         focusRequester = updateFocusRequester,
                                         onClick = onUpdate
                                     )
+                                    if (errorMessage != null) {
+                                        UpdateActionButton(
+                                            label = "Страница выпуска",
+                                            focusRequester = pageFocusRequester,
+                                            onClick = { openReleasePage(context) }
+                                        )
+                                    }
                                 }
                             }
                         }

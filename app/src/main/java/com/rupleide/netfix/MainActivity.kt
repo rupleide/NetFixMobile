@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.imePadding
 import com.rupleide.netfix.ui.components.ProvideTvEnvironment
 import com.rupleide.netfix.ui.components.isImeShown
 import com.rupleide.netfix.ui.components.isTvLayoutEnabled
+import com.rupleide.netfix.ui.components.ensureSomethingToStart
 import com.rupleide.netfix.ui.components.uiShowTelegram
 import com.rupleide.netfix.ui.components.uiShowYoutube
 import com.rupleide.netfix.ui.components.safeBarsWithoutKeyboard
@@ -142,7 +143,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        if (!BuildConfig.DEBUG) com.rupleide.netfix.core.debug.AppDebugManager.init(this)
         installSplashScreen()
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
@@ -171,6 +171,7 @@ class MainActivity : ComponentActivity() {
             var onboardingCompleted by remember { mutableStateOf(storedVal) }
             var tvLayout by remember { mutableStateOf(prefs.isTvLayoutEnabled(context, storedVal)) }
             var setupDone by remember { mutableStateOf(prefs.getBoolean("wizard_is_setup_complete", false)) }
+            remember { if (storedVal) prefs.ensureSomethingToStart() }
             var wantsYoutubeBypass by remember { mutableStateOf(prefs.uiShowYoutube()) }
             var telegramProxyEnabledByUser by remember { mutableStateOf(prefs.uiShowTelegram()) }
             var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
@@ -363,6 +364,7 @@ class MainActivity : ComponentActivity() {
                                 Log.e("NetFixDebug", "MainActivity: Setting onboarding_completed to true (calling commit)")
                                 prefs.edit().putBoolean("onboarding_completed", true).commit()
                                 CompatibilityManager.adoptLatestForFreshInstall(prefs)
+                                prefs.ensureSomethingToStart()
                                 Log.e("NetFixDebug", "MainActivity: onboarding_completed applied, memory cache is: " + prefs.getBoolean("onboarding_completed", false))
                                 onboardingCompleted = true
                                 tvLayout = prefs.isTvLayoutEnabled(context, true)
@@ -418,9 +420,10 @@ class MainActivity : ComponentActivity() {
                                         4 -> InfoTab(focusRequester = tabFocusRequesters[4], navBarFocusRequester = tabNavFocus)
                                     }
                                 }
+                                com.rupleide.netfix.ui.components.BypassGuardSheet()
                             }
 
-                            val youtubeBadge = onboardingCompleted && wantsYoutubeBypass && !setupDone && !com.rupleide.netfix.core.dpibypass.StrategyTestManager.hasScanResults()
+                            val youtubeBadge = onboardingCompleted && wantsYoutubeBypass && !setupDone && !com.rupleide.netfix.core.dpibypass.WarpBackup.enabled && !com.rupleide.netfix.core.dpibypass.StrategyTestManager.hasScanResults()
 
                             if (tvLayout) {
                                 Box(modifier = Modifier.fillMaxSize().imePadding()) {
@@ -479,7 +482,7 @@ class MainActivity : ComponentActivity() {
                                             selectedTab = selectedTab,
                                             tabFocusRequester = tabFocusRequesters[selectedTab],
                                             navBarFocusRequester = navBarFocusRequester,
-                                            showYoutubeAlert = onboardingCompleted && wantsYoutubeBypass && !setupDone && !com.rupleide.netfix.core.dpibypass.StrategyTestManager.hasScanResults(),
+                                            showYoutubeAlert = youtubeBadge,
                                             onTabSelected = { originalIndex ->
                                                 selectedTab = originalIndex
                                             },
@@ -495,6 +498,8 @@ class MainActivity : ComponentActivity() {
                     com.rupleide.netfix.ui.components.VpnConsentUnavailableSheet()
 
                     if (onboardingCompleted && !showSplash) com.rupleide.netfix.ui.components.SharedStrategySheet()
+
+                    if (onboardingCompleted && !showSplash) com.rupleide.netfix.ui.components.UpdateProblemSheet()
 
                     com.rupleide.netfix.ui.components.AppBannerHost(modifier = Modifier.align(Alignment.TopCenter))
 
@@ -512,6 +517,18 @@ class MainActivity : ComponentActivity() {
                     } else if (!mainContentVisible) {
                         mainContentVisible = true
                     }
+
+                    val breakAnimations = com.rupleide.netfix.ui.main.rememberAnimationsEnabled()
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = onboardingCompleted && !showSplash && com.rupleide.netfix.core.dpibypass.BreakThrough.visible,
+                        enter = if (breakAnimations) androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(260)) else androidx.compose.animation.EnterTransition.None,
+                        exit = if (breakAnimations) androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200)) else androidx.compose.animation.ExitTransition.None
+                    ) {
+                        com.rupleide.netfix.ui.BreakThroughScreen()
+                    }
+                    if (!showSplash) com.rupleide.netfix.ui.components.WarpBackupSheet(inSetup = !onboardingCompleted)
+                    if (!showSplash) com.rupleide.netfix.ui.components.LeaveCloudflareSheet()
+                    if (!showSplash && !onboardingCompleted) com.rupleide.netfix.ui.components.ScanInsteadSheet()
 
                     if (com.rupleide.netfix.core.beta.BetaExpiry.expired) {
                         com.rupleide.netfix.ui.BetaExpiredScreen()

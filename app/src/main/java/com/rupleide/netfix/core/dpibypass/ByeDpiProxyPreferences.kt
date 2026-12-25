@@ -55,7 +55,7 @@ class ByeDpiProxyCmdPreferences(val args: Array<String>) : ByeDpiProxyPreference
                 if (domainList != null && domainList.domains.isNotEmpty()) {
                     domainList.domains.joinToString(" ")
                 } else {
-                    Log.w("ProxyPref", "List '$listName' not found or empty")
+                    com.rupleide.netfix.core.debug.AppDebugManager.w("ProxyPref", "Список адресов «$listName» не найден или пустой")
                     ""
                 }
             }

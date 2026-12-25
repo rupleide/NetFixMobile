@@ -66,10 +66,12 @@ Java_com_rupleide_netfix_core_dpibypass_ByeDpiProxy_jniStartProxy(JNIEnv *env, _
     
     LOG(LOG_S, "starting proxy with %d args", argc);
     reset_params();
+    server_fd = -1;
     g_proxy_running = 1;
     optind = 1;
 
     int result = main(argc, argv);
+    server_fd = -1;
 
     LOG(LOG_S, "proxy return code %d", result);
     g_proxy_running = 0;
@@ -93,6 +95,13 @@ Java_com_rupleide_netfix_core_dpibypass_ByeDpiProxy_jniStopProxy(__attribute__((
     g_proxy_running = 0;
 
     return 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_rupleide_netfix_core_dpibypass_ByeDpiProxy_jniRequestStop(__attribute__((unused)) JNIEnv *env, __attribute__((unused)) jobject thiz) {
+    int fd = server_fd;
+    if (fd <= 0) return -1;
+    return shutdown(fd, SHUT_RDWR);
 }
 
 JNIEXPORT jint JNICALL

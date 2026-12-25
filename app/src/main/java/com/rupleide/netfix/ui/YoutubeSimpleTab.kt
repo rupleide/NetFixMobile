@@ -65,9 +65,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -93,6 +96,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
@@ -103,18 +111,24 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.unit.sp
 import com.rupleide.netfix.core.dpibypass.NetworkKind
+import com.rupleide.netfix.core.dpibypass.StrategyCode
+import com.rupleide.netfix.core.dpibypass.StrategyCommandCheck
+import com.rupleide.netfix.core.dpibypass.StrategyEdit
 import com.rupleide.netfix.core.dpibypass.StrategyOrdering
 import com.rupleide.netfix.core.dpibypass.StrategyTestManager
 import com.rupleide.netfix.core.dpibypass.StrategyTestManager.RankedConfig
 import com.rupleide.netfix.core.dpibypass.sanitizePastedByeDpiCommand
 import com.rupleide.netfix.core.dpibypass.StrategyTestManager.VerifyScope
+import com.rupleide.netfix.core.dpibypass.ScanSize
 import com.rupleide.netfix.core.dpibypass.StrategyTester
 import com.rupleide.netfix.core.dpibypass.getPreferences
 import com.rupleide.netfix.ui.components.LocalSheetViewportHeight
@@ -153,10 +167,17 @@ private fun sameStrategy(a: String?, b: String?): Boolean =
 
 private fun verdictOf(result: RankedConfig?): Verdict = when {
     result == null -> Verdict("Не проверен", Nf.TextSub, Nf.Muted)
-    result.isWorking -> Verdict("Работает", Nf.Green, Nf.Green)
+    result.isWorking -> Verdict("Работает", Nf.GreenText, Nf.Green)
+    result.video?.blocked == true && result.totalOk > 0 -> Verdict(result.video.shortText, Nf.Yellow, Nf.Yellow)
     result.totalOk > 0 -> Verdict("Работает частично", Nf.Yellow, Nf.Yellow)
     else -> Verdict("Не работает", Nf.RedText, Nf.Red)
 }
+
+private fun shortLabel(verdict: Verdict): String =
+    if (verdict.label == "Работает частично") "Частично" else verdict.label
+
+private fun videoSuffix(result: RankedConfig): String =
+    result.video?.takeIf { !it.blocked && it.state != com.rupleide.netfix.core.dpibypass.VideoState.Unknown }?.let { " · ${it.shortText.lowercase()}" }.orEmpty()
 
 private fun kindIcon(kind: NetworkKind): ImageVector =
     if (kind == NetworkKind.Wifi) Icons.Default.Wifi else Icons.Default.SignalCellularAlt
@@ -167,41 +188,6 @@ fun YoutubeTab(
     navBarFocusRequester: FocusRequester,
     modifier: Modifier = Modifier
 ) {
-    var advanced by remember { mutableStateOf(false) }
-    var showAdvancedNotice by remember { mutableStateOf(false) }
-    androidx.activity.compose.BackHandler(enabled = advanced) { advanced = false }
-    if (advanced) {
-        Column(modifier = modifier.fillMaxSize().padding(start = if (com.rupleide.netfix.ui.components.LocalIsTv.current) com.rupleide.netfix.ui.components.NfTv.RailWidth else 0.dp)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Nf.Bg)
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = "← Назад к проверке",
-                    color = Nf.Bright,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    modifier = Modifier
-                        .nfTvFocus(corner = 8.dp, grow = 1.03f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { advanced = false }
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
-                )
-            }
-            Box(modifier = Modifier.weight(1f).consumeWindowInsets(WindowInsets.statusBars)) {
-                YoutubeAdvancedTab(
-                    focusRequester = focusRequester,
-                    navBarFocusRequester = navBarFocusRequester,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-        return
-    }
-
     val context = LocalContext.current
     val density = LocalDensity.current
     val animationsEnabled = rememberAnimationsEnabled()
@@ -209,6 +195,14 @@ fun YoutubeTab(
     val navOverlayReserve = safeBottomInset + com.rupleide.netfix.ui.components.navBarReserve()
 
     var scope by remember { mutableStateOf(VerifyScope.Both) }
+    var settingsVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(com.rupleide.netfix.data.youtubeSettingsRequestGlobal) {
+        if (com.rupleide.netfix.data.youtubeSettingsRequestGlobal) {
+            kotlinx.coroutines.delay(400L)
+            settingsVisible = true
+            com.rupleide.netfix.data.youtubeSettingsRequestGlobal = false
+        }
+    }
     var changeKind by remember { mutableStateOf<NetworkKind?>(null) }
     var verifySheetVisible by remember { mutableStateOf(false) }
     val currentKind = com.rupleide.netfix.ui.main.rememberCurrentNetworkKind()
@@ -219,14 +213,21 @@ fun YoutubeTab(
         val job = StrategyTestManager.startVerification(context, target, only)
         if (job == null) {
             val message = when {
-                StrategyTestManager.isTesting -> "Сейчас идёт сканирование сети"
+                StrategyTestManager.isTesting -> "Сейчас идёт подбор способа"
                 StrategyTestManager.isVerifying -> "Проверка уже идёт"
-                else -> StrategyTestManager.verifyMessage.ifBlank { "Сначала просканируйте сеть" }
+                else -> StrategyTestManager.verifyMessage.ifBlank { "Сначала подберите способ" }
             }
             android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
         } else if (changeKind == null) {
             verifySheetVisible = true
         }
+    }
+
+    val nothingRuns = !StrategyTestManager.isTesting && !verifying && !verifySheetVisible && !com.rupleide.netfix.core.dpibypass.BreakThrough.visible
+    LaunchedEffect(nothingRuns, StrategyTestManager.scanVideoNowhere) {
+        if (!nothingRuns || !noVideoAnywhere()) return@LaunchedEffect
+        kotlinx.coroutines.delay(1200L)
+        if (com.rupleide.netfix.data.sheetScrimAlphaMax() == 0f) com.rupleide.netfix.core.dpibypass.WarpBackup.offerOnce(context)
     }
 
     var toast by remember { mutableStateOf<ResultToast?>(null) }
@@ -244,19 +245,18 @@ fun YoutubeTab(
 
     val screen = when {
         StrategyTestManager.isTesting -> TabScreen.Scanning
-        !StrategyTestManager.hasScanResults() -> TabScreen.NoScan
+        !StrategyTestManager.hasScanResults() && !com.rupleide.netfix.core.dpibypass.WarpBackup.enabled -> TabScreen.NoScan
         else -> TabScreen.Ready
     }
 
-    val allWorking = selectionVersion >= 0 && NetworkKind.values().all { kind ->
-        StrategyTestManager.resultFor(kind, StrategyTestManager.selectedStrategyFor(context, kind))?.isWorking == true
-    }
+    val routeWorks = com.rupleide.netfix.ui.components.routeStatus(com.rupleide.netfix.core.dpibypass.WarpBackup.state, rememberUsualWay(currentKind)).tone == com.rupleide.netfix.ui.components.NfHeroTone.Good
     val auraTarget = when {
         screen == TabScreen.Scanning -> Nf.Bright.copy(alpha = 0.14f)
+        screen == TabScreen.NoScan && StrategyTestManager.scanFoundNothing -> Nf.Yellow.copy(alpha = 0.10f)
         screen == TabScreen.NoScan -> Nf.Bright.copy(alpha = 0.10f)
         verifying -> Nf.Bright.copy(alpha = 0.10f)
         StrategyTestManager.verifyIsError -> Nf.Red.copy(alpha = 0.14f)
-        allWorking -> Nf.Green.copy(alpha = 0.16f)
+        routeWorks -> Nf.Green.copy(alpha = 0.16f)
         else -> Nf.Bright.copy(alpha = 0.08f)
     }
 
@@ -292,7 +292,7 @@ fun YoutubeTab(
                         onScopeChange = { scope = it },
                         currentKind = currentKind,
                         onChange = { changeKind = it },
-                        onAdvanced = { showAdvancedNotice = true },
+                        onSettings = { settingsVisible = true },
                         onVerify = startCheck,
                         bottomReserve = navOverlayReserve,
                         focusRequester = focusRequester,
@@ -300,6 +300,7 @@ fun YoutubeTab(
                     )
                     else -> ScanStage(
                         scanning = shown == TabScreen.Scanning,
+                        onSettings = { settingsVisible = true },
                         bottomReserve = navOverlayReserve,
                         focusRequester = focusRequester,
                         navBarFocusRequester = navBarFocusRequester
@@ -309,43 +310,17 @@ fun YoutubeTab(
 
             ChangeSheet(kind = changeKind, onClose = { changeKind = null }, onVerify = startCheck)
             VerifySheet(visible = verifySheetVisible, onClose = { verifySheetVisible = false })
-            NfBottomSheet(
-                visible = showAdvancedNotice,
-                onDismiss = { showAdvancedNotice = false },
-                icon = Icons.Default.Warning,
-                iconTint = Nf.Yellow,
-                title = "Расширенный режим",
-                subtitle = "Устаревшая вкладка",
-                closeLabel = "Закрыть"
-            ) { entry ->
-                Text(
-                    text = "Это старая вкладка. Она больше не поддерживается и обновляться не будет. Используйте её на своё усмотрение.",
-                    color = Nf.TextSub,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                    modifier = entry(0).fillMaxWidth()
-                )
-                NfButton(
-                    text = "Всё равно открыть",
-                    style = NfButtonStyle.Soft,
-                    modifier = entry(1),
-                    onClick = {
-                        showAdvancedNotice = false
-                        advanced = true
-                    }
-                )
-            }
+            com.rupleide.netfix.ui.components.YoutubeSettingsSheet(visible = settingsVisible, onDismiss = { settingsVisible = false })
             ResultToastHost(toast = toast, onDismiss = { toast = null }, modifier = Modifier.align(Alignment.TopCenter))
         }
     }
 }
 
 @Composable
-private fun NfCard(
+internal fun NfCard(
     modifier: Modifier = Modifier,
     borderColor: Color = Nf.Line,
+    contentModifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     val shape = RoundedCornerShape(24.dp)
@@ -355,6 +330,7 @@ private fun NfCard(
             .clip(shape)
             .background(Nf.Glass)
             .border(1.dp, borderColor, shape)
+            .then(contentModifier)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -386,14 +362,14 @@ private fun Tag(
 ) {
     Box(
         modifier = Modifier
-            .height(height)
+            .heightIn(min = height)
             .clip(RoundedCornerShape(999.dp))
             .background(background)
             .border(1.dp, borderColor, RoundedCornerShape(999.dp))
             .padding(horizontal = if (height == 24.dp) 10.dp else 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text = text, color = color, fontWeight = FontWeight.Bold, fontSize = size.sp, maxLines = 1)
+        Text(text = text, color = color, fontWeight = FontWeight.Bold, fontSize = size.sp, lineHeight = (size + 4).sp, maxLines = 1)
     }
 }
 
@@ -403,44 +379,69 @@ private fun ReadyScreen(
     onScopeChange: (VerifyScope) -> Unit,
     currentKind: NetworkKind?,
     onChange: (NetworkKind) -> Unit,
-    onAdvanced: () -> Unit,
+    onSettings: () -> Unit,
     onVerify: (VerifyScope, String?) -> Unit,
     bottomReserve: Dp,
     focusRequester: FocusRequester,
     navBarFocusRequester: FocusRequester
 ) {
+    val openedAt = remember { android.os.SystemClock.uptimeMillis() }
     val context = LocalContext.current
     val ordered = NetworkKind.values().sortedByDescending { it == currentKind }
     var rescanSheetVisible by remember { mutableStateOf(false) }
+    var breakSheetVisible by remember { mutableStateOf(false) }
+    var checkAllVisible by remember { mutableStateOf(false) }
+    val scanned = StrategyTestManager.hasScanResults()
+    val backup = com.rupleide.netfix.core.dpibypass.WarpBackup.state
+    val backupShown = remember(backup) { com.rupleide.netfix.core.dpibypass.WarpBackup.available(context) }
+    val viaCloudflare = backup != com.rupleide.netfix.core.dpibypass.WarpState.Off
+    var clientSheetVisible by remember { mutableStateOf(false) }
+    var clientLabel by remember { mutableStateOf(com.rupleide.netfix.core.YoutubeClient.buttonLabel(context)) }
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         if (LocalIsTv.current) {
             NfTvTwoPane(
                 title = scanTargetsLabel(),
-                rightTitle = "Wi-Fi",
+                rightTitle = if (viaCloudflare) null else "Wi-Fi",
                 left = {
-                    CheckCard(VerifyScope.Wifi, onScopeChange, onVerify, focusRequester, navBarFocusRequester)
-                    NfTvButton(
-                        text = "Сканировать сеть заново",
+                    if (!viaCloudflare) CheckCard(VerifyScope.Wifi, onVerify, focusRequester, navBarFocusRequester)
+                    if (!viaCloudflare) NfTvButton(
+                        text = "Подобрать способ заново",
                         style = NfButtonStyle.Ghost,
                         size = NfTvSize.S,
                         onClick = { rescanSheetVisible = true }
                     )
-                    NfTvButton(
-                        text = "Расширенный режим",
-                        style = NfButtonStyle.Ghost,
-                        size = NfTvSize.S,
-                        onClick = onAdvanced
-                    )
+                    Box {
+                        NfTvButton(
+                            text = "Если ничего не помогло",
+                            style = NfButtonStyle.Ghost,
+                            size = NfTvSize.S,
+                            modifier = if (viaCloudflare) Modifier.focusRequester(focusRequester) else Modifier,
+                            enabled = !StrategyTestManager.isVerifying,
+                            onClick = { breakSheetVisible = true }
+                        )
+                        com.rupleide.netfix.ui.components.NewBadge(
+                            id = com.rupleide.netfix.core.whatsnew.WhatsNewIds.BREAK_108,
+                            modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 8.dp),
+                            openWhatsNew = false
+                        )
+                    }
                 },
                 right = {
-                    NetworkCard(
+                    if (backupShown) com.rupleide.netfix.ui.components.YoutubeRouteCard(modifier = Modifier.padding(bottom = 12.dp))
+                    if (viaCloudflare) com.rupleide.netfix.ui.components.NfSection(title = "Настройки YouTube") {
+                        com.rupleide.netfix.ui.components.YoutubeSettingsRows(
+                            clientLabel = clientLabel,
+                            onClient = { clientSheetVisible = true }
+                        )
+                    }
+                    if (!viaCloudflare) NetworkCard(
                         kind = NetworkKind.Wifi,
                         isCurrent = currentKind == NetworkKind.Wifi,
                         dimmed = false,
                         onChange = { onChange(NetworkKind.Wifi) },
                         onVerify = onVerify
                     )
-                    if (almostNothingOpens(NetworkKind.Wifi)) {
+                    if (!viaCloudflare && almostNothingOpens(NetworkKind.Wifi)) {
                         WeakResultHint(modifier = Modifier.padding(top = 12.dp))
                     }
                 }
@@ -461,57 +462,185 @@ private fun ReadyScreen(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 22.sp,
                     lineHeight = 29.sp,
-                    modifier = Modifier.nfEnter(0).padding(start = 4.dp, end = 4.dp, bottom = 4.dp)
+                    modifier = Modifier.nfEnterOnOpen(openedAt, 0).padding(start = 4.dp, end = 4.dp, bottom = 4.dp)
                 )
             }
 
-            items(ordered, key = { it.name }) { kind ->
-                NetworkCard(
-                    kind = kind,
-                    isCurrent = currentKind == kind,
-                    dimmed = currentKind != null && currentKind != kind,
-                    onChange = { onChange(kind) },
-                    onVerify = onVerify,
-                    modifier = Modifier.nfEnter(ordered.indexOf(kind) + 1).animateItem()
-                )
-            }
-
-            if (currentKind != null && almostNothingOpens(currentKind)) {
-                item(key = "weakHint") {
-                    WeakResultHint(modifier = Modifier.nfEnter(3))
+            if (backupShown) {
+                item(key = "backup") {
+                    com.rupleide.netfix.ui.components.YoutubeHeroCard(
+                        usual = rememberUsualWay(currentKind),
+                        modifier = Modifier.nfEnterOnOpen(openedAt, 1).animateItem(),
+                        facts = com.rupleide.netfix.ui.components.RouteFacts(
+                            scanned = scanned,
+                            discordChecked = scanned && StrategyTester.discordCheckEnabled(context.getPreferences()),
+                            cloudflareFailed = com.rupleide.netfix.core.dpibypass.WarpBackup.justFailed,
+                            videoFromBackupOnly = videoOnlyFromBackup()
+                        )
+                    )
                 }
             }
 
-            item(key = "check") {
-                Box(modifier = Modifier.nfEnter(3)) {
-                    CheckCard(scope, onScopeChange, onVerify, focusRequester, navBarFocusRequester)
-                }
-            }
-
-            item(key = "links") {
-                Row(
-                    modifier = Modifier.nfEnter(4).fillMaxWidth().height(44.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+            if (scanned && !viaCloudflare) item(key = "networks") {
+                com.rupleide.netfix.ui.components.NfSection(
+                    title = "Способы для ваших сетей",
+                    borderColor = networksBorder(currentKind),
+                    modifier = Modifier.nfEnterOnOpen(openedAt, 2).animateItem()
                 ) {
-                    LinkText("Сканировать сеть заново") { rescanSheetVisible = true }
-                    LinkText("Расширенный режим", onClick = onAdvanced)
+                    ordered.forEachIndexed { index, kind ->
+                        if (index > 0) Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(1.dp).background(Nf.LineSoft))
+                        androidx.compose.runtime.key(kind) {
+                            NetworkCard(
+                                kind = kind,
+                                isCurrent = currentKind == kind,
+                                dimmed = currentKind != null && currentKind != kind,
+                                onChange = { onChange(kind) },
+                                onVerify = onVerify,
+                                grouped = true
+                            )
+                        }
+                    }
                 }
+            }
+
+            if (!backupShown) {
+                if (currentKind != null && almostNothingOpens(currentKind)) {
+                    item(key = "weakHint") {
+                        WeakResultHint(modifier = Modifier.nfEnterOnOpen(openedAt, 3))
+                    }
+                } else if (noVideoAnywhere()) {
+                    item(key = "noVideoHint") {
+                        NoVideoHint(modifier = Modifier.nfEnterOnOpen(openedAt, 3), onSettings = onSettings)
+                    }
+                }
+            }
+
+            if (viaCloudflare) item(key = "videoCheck") {
+                com.rupleide.netfix.ui.components.NfSection(title = null, modifier = Modifier.nfEnterOnOpen(openedAt, 2).animateItem()) {
+                    com.rupleide.netfix.ui.components.VideoCheckRow(state = backup)
+                }
+            }
+
+            if (viaCloudflare) item(key = "openSettings") {
+                com.rupleide.netfix.ui.components.NfSection(
+                    title = "Настройки YouTube",
+                    modifier = Modifier.nfEnterOnOpen(openedAt, 3).animateItem()
+                ) {
+                    com.rupleide.netfix.ui.components.YoutubeSettingsRows(
+                        clientLabel = clientLabel,
+                        modifier = Modifier.focusRequester(focusRequester),
+                        onClient = { clientSheetVisible = true }
+                    )
+                }
+            } else item(key = "more") {
+                val failure = !StrategyTestManager.isVerifying && StrategyTestManager.verifyIsError && StrategyTestManager.verifyMessage.isNotBlank()
+                com.rupleide.netfix.ui.components.NfSection(title = null, modifier = Modifier.nfEnterOnOpen(openedAt, 3).animateItem()) {
+                    if (scanned) {
+                        com.rupleide.netfix.ui.components.NfRow(
+                            title = "Проверить все способы",
+                            subtitle = when {
+                                StrategyTestManager.isVerifying -> "Идёт проверка…"
+                                failure -> "Проверка прервалась: ${StrategyTestManager.verifyMessage.replace('\n', ' ')}"
+                                else -> "И выбрать лучший из найденных"
+                            },
+                            titleColor = if (failure) Nf.RedText else Nf.Text,
+                            icon = Icons.Default.NetworkCheck,
+                            enabled = !StrategyTestManager.isVerifying,
+                            modifier = Modifier.focusRequester(focusRequester),
+                            onClick = { checkAllVisible = true },
+                            trailing = { com.rupleide.netfix.ui.components.NfValueTrailing() }
+                        )
+                        com.rupleide.netfix.ui.components.NfDivider()
+                    }
+                    com.rupleide.netfix.ui.components.NfRow(
+                        title = if (scanned) "Подобрать способ заново" else "Подобрать способ",
+                        subtitle = if (scanned) "Если сменили оператора или роутер" else "Если Cloudflare не подошёл",
+                        icon = Icons.Default.Search,
+                        newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.SCAN_108,
+                        enabled = !StrategyTestManager.isVerifying,
+                        modifier = if (scanned) Modifier else Modifier.focusRequester(focusRequester),
+                        onClick = { rescanSheetVisible = true },
+                        trailing = { com.rupleide.netfix.ui.components.NfValueTrailing() }
+                    )
+                    com.rupleide.netfix.ui.components.NfDivider()
+                    com.rupleide.netfix.ui.components.NfRow(
+                        title = "Настройки YouTube",
+                        subtitle = "Приложение и Discord",
+                        icon = Icons.Default.Settings,
+                        onClick = onSettings,
+                        trailing = { com.rupleide.netfix.ui.components.NfValueTrailing() }
+                    )
+                }
+            }
+
+            item(key = "break") {
+                BreakThroughEntry(modifier = Modifier.nfEnterOnOpen(openedAt, 4).offset(y = (-8).dp), onClick = { breakSheetVisible = true })
             }
         }
+        ScanSheet(visible = rescanSheetVisible, again = scanned, onClose = { rescanSheetVisible = false })
+        com.rupleide.netfix.ui.components.YoutubeClientSheet(
+            visible = clientSheetVisible,
+            opensPicker = false,
+            onDismiss = { clientSheetVisible = false },
+            onChosen = { clientLabel = com.rupleide.netfix.core.YoutubeClient.buttonLabel(context) }
+        )
         NfBottomSheet(
-            visible = rescanSheetVisible,
-            onDismiss = { rescanSheetVisible = false },
-            icon = Icons.Default.Search,
-            title = "Сканировать заново?",
-            subtitle = "Заново проверим способы для вашей сети. Это займёт пару минут.",
-            closeLabel = "Отмена"
+            visible = checkAllVisible,
+            onDismiss = { checkAllVisible = false },
+            icon = Icons.Default.NetworkCheck,
+            title = "Проверить все способы?",
+            subtitle = "Проверим найденные и выберем лучший",
+            closeLabel = "Отмена",
+            footer = { entry ->
+                Spacer(Modifier.height(16.dp))
+                NfButton("Проверить", style = NfButtonStyle.Secondary, modifier = entry(1), onClick = {
+                    checkAllVisible = false
+                    onVerify(scope, null)
+                })
+            }
         ) { entry ->
-            NfButton("Сканировать сеть", style = NfButtonStyle.Secondary, modifier = entry(0), onClick = {
-                rescanSheetVisible = false
+            NfSegmented(
+                options = listOf("Wi-Fi", "Мобильная", "Обе сети"),
+                selectedIndex = scope.ordinal,
+                modifier = entry(0),
+                onSelect = { onScopeChange(VerifyScope.values()[it]) }
+            )
+        }
+        BreakThroughConfirmSheet(visible = breakSheetVisible, onClose = { breakSheetVisible = false })
+    }
+}
+
+@Composable
+private fun ScanSheet(visible: Boolean, again: Boolean, onClose: () -> Unit) {
+    val context = LocalContext.current
+    NfBottomSheet(
+        visible = visible,
+        onDismiss = onClose,
+        icon = Icons.Default.Search,
+        title = if (again) "Подобрать заново?" else "Подобрать способ",
+        subtitle = "Проверим способы для вашей сети",
+        closeLabel = "Отмена",
+        footer = { entry ->
+            Spacer(Modifier.height(16.dp))
+            NfButton("Подобрать способ", style = NfButtonStyle.Secondary, modifier = entry(1), onClick = {
+                onClose()
                 StrategyTestManager.startTesting(context)
             })
         }
+    ) { entry ->
+        ScanDepthPicker(entry(0))
+    }
+}
+
+@Composable
+private fun BreakThroughEntry(modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        LinkText(
+            text = "Если ничего не помогло, нажмите здесь",
+            enabled = !StrategyTestManager.isVerifying,
+            newId = com.rupleide.netfix.core.whatsnew.WhatsNewIds.BREAK_108,
+            onClick = onClick
+        )
     }
 }
 
@@ -530,15 +659,16 @@ private fun WeakResultHint(modifier: Modifier = Modifier) {
         StatusLine(text = "Почти ничего не открывается", color = Nf.Yellow, dotColor = Nf.Yellow)
         Text(
             text = if (LocalIsTv.current) {
-                "Так бывает, когда сеть отдаёт неправильные адреса сайтов. Перезагрузите роутер или переподключите интернет на приставке, потом нажмите «Проверить». Не помогло: помощник подскажет, что ещё сделать."
+                "Перезагрузите роутер или переподключите интернет, потом нажмите «Проверить». Не поможет, откройте помощник."
             } else {
-                "Так бывает, когда сеть отдаёт неправильные адреса сайтов. Выключите и включите Wi-Fi или перейдите на мобильную сеть, потом нажмите «Проверить». Не помогло: помощник подскажет, что ещё сделать."
+                "Выключите и включите Wi-Fi или смените сеть, потом нажмите «Проверить». Не поможет, откройте помощник."
             },
             color = Nf.TextSub,
             fontSize = 13.sp,
             lineHeight = 18.sp,
             fontWeight = FontWeight.Medium
         )
+        PrivateDnsNote()
         NfButton(
             text = "Открыть помощник",
             style = NfButtonStyle.Secondary,
@@ -550,18 +680,237 @@ private fun WeakResultHint(modifier: Modifier = Modifier) {
     }
 }
 
+private fun noVideoAnywhere(): Boolean {
+    if (StrategyTestManager.isVerifying || StrategyTestManager.isTesting || !StrategyTestManager.scanVideoNowhere) return false
+    return StrategyTestManager.verifyResults.values.flatten().none { result ->
+        val video = result.video
+        video != null && !video.blocked && video.state != com.rupleide.netfix.core.dpibypass.VideoState.Unknown
+    }
+}
+
+private fun videoOnlyFromBackup(): Boolean {
+    if (StrategyTestManager.isVerifying || StrategyTestManager.isTesting || !StrategyTestManager.scanVideoOnlyBackup) return false
+    return StrategyTestManager.verifyResults.values.flatten().none { it.video?.state == com.rupleide.netfix.core.dpibypass.VideoState.Loaded }
+}
+
 @Composable
-private fun LinkText(text: String, onClick: () -> Unit) {
+private fun NoVideoHint(modifier: Modifier = Modifier, onSettings: () -> Unit) {
+    NfCard(modifier = modifier, borderColor = Nf.Yellow.copy(alpha = 0.35f)) {
+        StatusLine(text = "Видео не загрузилось ни с одним способом", color = Nf.Yellow, dotColor = Nf.Yellow)
+        Text(
+            text = "Попробуйте другое приложение, например NoDpiTube со своим обходом.",
+            color = Nf.TextSub,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Medium
+        )
+        PrivateDnsNote()
+        NfButton(text = "Настройки YouTube", style = NfButtonStyle.Secondary, onClick = onSettings)
+    }
+}
+
+@Composable
+private fun PrivateDnsNote() {
+    val context = LocalContext.current
+    if (com.rupleide.netfix.core.help.HelpProbes.privateDnsHost(context) == null) return
     Text(
-        text = text,
+        text = "На ${if (LocalIsTv.current) "приставке" else "телефоне"} включён «Частный DNS», из-за него DNS в NetFix не работает. Попробуйте его выключить.",
+        color = Nf.TextSub,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium
+    )
+}
+
+@Composable
+private fun LinkText(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, newId: String? = null, onClick: () -> Unit) {
+    val isNew = com.rupleide.netfix.ui.components.isNewFeature(newId)
+    Text(
+        text = com.rupleide.netfix.ui.components.titleWithNewBadge(text, isNew),
+        inlineContent = if (isNew && newId != null) com.rupleide.netfix.ui.components.newBadgeInlineContent(newId, openWhatsNew = false) else emptyMap(),
+        textAlign = TextAlign.Center,
         color = Nf.TextSub,
         fontWeight = FontWeight.SemiBold,
         fontSize = 12.sp,
-        modifier = Modifier
+        lineHeight = 16.sp,
+        modifier = modifier
             .nfTvFocus(corner = 8.dp, grow = 1.03f)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 12.dp)
+    )
+}
+
+@Composable
+private fun CheckedAtLine(kind: NetworkKind, isCurrent: Boolean, result: RankedConfig?, hidden: Boolean) {
+    val context = LocalContext.current
+    val version = StrategyTestManager.selectionVersion
+    val at = result?.checkedAt ?: StrategyTestManager.verifiedAt[kind]
+    val otherNetwork = remember(kind, isCurrent, version, at, result) { isCurrent && StrategyTestManager.checkedOnOtherNetwork(context, kind, result) }
+    val videoUnknown = result?.video?.state == com.rupleide.netfix.core.dpibypass.VideoState.Unknown
+    val text = when {
+        hidden || at == null -> ""
+        otherNetwork -> "Проверяли в другой сети, проверьте заново"
+        else -> "Проверено " + com.rupleide.netfix.core.dpibypass.checkedAgo(at, System.currentTimeMillis()) + if (videoUnknown) " · видео не проверено" else ""
+    }
+    Text(
+        text = text,
+        color = if (otherNetwork) Nf.Yellow else Nf.TextSub,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.heightIn(min = 18.dp)
+    )
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun ScanSizeSlider(modifier: Modifier) {
+    val prefs = LocalContext.current.getPreferences()
+    val total = remember { StrategyTester.scanStrategies(prefs).size }
+    val choices = remember { ScanSize.choices(total) }
+    val pace = remember { ScanSize.pace(prefs) }
+    var scanSize by remember { mutableStateOf(ScanSize.current(prefs, total) ?: ScanSize(total, total)) }
+    val index = choices.indexOfFirst { it >= scanSize.limit }.coerceAtLeast(0)
+    val select: (Int) -> Boolean = { target ->
+        val limit = choices[target.coerceIn(0, choices.lastIndex)]
+        if (limit == scanSize.limit) {
+            false
+        } else {
+            scanSize = ScanSize(limit, total)
+            ScanSize.save(prefs, limit, total)
+            true
+        }
+    }
+    val isNew = com.rupleide.netfix.ui.components.isNewFeature(com.rupleide.netfix.core.whatsnew.WhatsNewIds.SCAN_108)
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                com.rupleide.netfix.ui.components.titleWithNewBadge("Сколько способов проверить", isNew),
+                inlineContent = if (isNew) com.rupleide.netfix.ui.components.newBadgeInlineContent(com.rupleide.netfix.core.whatsnew.WhatsNewIds.SCAN_108, openWhatsNew = false) else emptyMap(),
+                color = Nf.Text,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                if (scanSize.all) "Все $total" else "${scanSize.limit}",
+                color = Nf.Text,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                lineHeight = 22.sp,
+                maxLines = 1
+            )
+        }
+        androidx.compose.material3.Slider(
+            value = index.toFloat(),
+            onValueChange = { select(Math.round(it)) },
+            valueRange = 0f..choices.lastIndex.toFloat(),
+            steps = (choices.size - 2).coerceAtLeast(0),
+            thumb = {
+                Box(Modifier.size(22.dp).clip(CircleShape).background(Nf.Bright).border(3.dp, Nf.SwitchOff, CircleShape))
+            },
+            track = {
+                Canvas(Modifier.fillMaxWidth().height(6.dp)) {
+                    val radius = CornerRadius(size.height / 2f)
+                    val last = choices.lastIndex.coerceAtLeast(1)
+                    val filled = size.width * index / last
+                    drawRoundRect(Nf.SwitchOff, cornerRadius = radius)
+                    drawRoundRect(Nf.TextSub, size = androidx.compose.ui.geometry.Size(filled, size.height), cornerRadius = radius)
+                    for (step in 1 until last) {
+                        drawCircle(
+                            color = if (step < index) Nf.Bg.copy(alpha = 0.45f) else Nf.TextSub.copy(alpha = 0.6f),
+                            radius = 1.5.dp.toPx(),
+                            center = androidx.compose.ui.geometry.Offset(size.width * step / last, size.height / 2f)
+                        )
+                    }
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .nfTvFocus(corner = 12.dp, grow = 1f)
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) {
+                        false
+                    } else {
+                        when (event.key) {
+                            Key.DirectionLeft -> select(index - 1)
+                            Key.DirectionRight -> select(index + 1)
+                            else -> false
+                        }
+                    }
+                }
+        )
+        Text(
+            text = if (scanSize.all) {
+                "Проверим все. Это может занять больше 10 минут"
+            } else {
+                "До ${scanSize.minutes(pace)} мин. Закончим раньше, если найдём хорошие"
+            },
+            color = Nf.TextSub,
+            fontWeight = FontWeight.Medium,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun ScanDepthPicker(modifier: Modifier = Modifier) {
+    val prefs = LocalContext.current.getPreferences()
+    if (ScanSize.enabled(prefs)) {
+        ScanSizeSlider(modifier)
+        return
+    }
+    var all by remember { mutableStateOf(StrategyTester.checksAll(prefs)) }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        NfSegmented(
+            options = listOf("Быстро", "Все способы"),
+            selectedIndex = if (all) 1 else 0,
+            onSelect = {
+                all = it == 1
+                prefs.edit().putBoolean(StrategyTester.KEY_SCAN_ALL, all).apply()
+            }
+        )
+        Text(
+            text = if (all) "Подробно проверим каждый рабочий способ, это может занять 10 минут и больше" else "Подробно проверим только лучшие, обычно это 2–3 минуты",
+            color = Nf.TextSub,
+            fontWeight = FontWeight.Medium,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun rememberUsualWay(kind: NetworkKind?): com.rupleide.netfix.ui.components.UsualWay {
+    val context = LocalContext.current
+    val running by androidx.compose.runtime.produceState(com.rupleide.netfix.data.appStatus.first == com.rupleide.netfix.data.AppStatus.Running) {
+        while (true) {
+            value = com.rupleide.netfix.data.appStatus.first == com.rupleide.netfix.data.AppStatus.Running
+            kotlinx.coroutines.delay(1000L)
+        }
+    }
+    val version = StrategyTestManager.selectionVersion
+    val result = if (kind == null || version < 0) null else StrategyTestManager.resultFor(kind, StrategyTestManager.selectedStrategyFor(context, kind))
+    val elsewhere = remember(kind, version, result) { kind != null && StrategyTestManager.checkedOnOtherNetwork(context, kind, result) }
+    return com.rupleide.netfix.ui.components.usualWay(
+        running = running,
+        checking = StrategyTestManager.isVerifying,
+        checked = result != null && !elsewhere,
+        working = result?.isWorking == true,
+        opened = result?.totalOk ?: 0,
+        videoBlocked = result?.video?.blocked == true
     )
 }
 
@@ -572,7 +921,8 @@ private fun NetworkCard(
     dimmed: Boolean,
     onChange: () -> Unit,
     onVerify: (VerifyScope, String?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    grouped: Boolean = false
 ) {
     val context = LocalContext.current
     val selectionVersion = StrategyTestManager.selectionVersion
@@ -596,7 +946,7 @@ private fun NetworkCard(
     val dotColor: Color
     when {
         needsNetwork -> {
-            statusText = if (kind == NetworkKind.Wifi) "Включите Wi-Fi" else "Включите мобильные данные"
+            statusText = StrategyTestManager.neededNetworkText(kind)
             statusColor = Nf.Yellow
             dotColor = Nf.Yellow
         }
@@ -611,52 +961,46 @@ private fun NetworkCard(
             dotColor = Nf.Bright
         }
         selected == null -> {
-            statusText = "Не проверен"
+            statusText = if (!dimmed) "Не проверен" else "Подключитесь к ней, чтобы выбрать"
             statusColor = Nf.TextSub
             dotColor = Nf.Muted
         }
         else -> {
-            statusText = verdict.label + if (result != null) " · открыто ${result.totalOk} из ${result.total} адресов" else ""
+            statusText = shortLabel(verdict) + if (result != null) " · сайты ${result.totalOk} из ${result.total}" + videoSuffix(result) else ""
             statusColor = verdict.textColor
             dotColor = verdict.dotColor
         }
     }
 
     val best = StrategyTestManager.verifyResults[kind]?.firstOrNull()?.strategy
-    val recommended = result != null && sameStrategy(best, selected)
+    val recommended = result?.isWorking == true && sameStrategy(best, selected)
     val failing = result != null && result.totalOk == 0 && !busy
     val borderColor = when {
         checking || needsNetwork -> Nf.Bright.copy(alpha = 0.35f)
         failing && !dimmed -> Nf.Red.copy(alpha = 0.40f)
-        isCurrent -> Nf.Green.copy(alpha = 0.45f)
         else -> Nf.Line
     }
     val inactive = dimmed && !checking && !needsNetwork
     val shownStatusColor = if (inactive) Nf.TextSub else statusColor
     val shownDotColor = if (inactive) Nf.Muted else dotColor
-    val cardAlpha by animateFloatAsState(
-        targetValue = if (dimmed) 0.72f else 1f,
-        animationSpec = tween(400),
-        label = "networkCardAlpha"
-    )
-
     val animatedBorder by animateColorAsState(borderColor, tween(450), label = "networkBorder")
     val animatedDot by animateColorAsState(shownDotColor, tween(450), label = "networkDot")
     val animatedStatus by animateColorAsState(shownStatusColor, tween(450), label = "networkStatus")
 
-    NfCard(modifier = modifier.height(176.dp).graphicsLayer { alpha = cardAlpha }, borderColor = animatedBorder) {
+    val unmeasured = result == null && !inRun && !needsNetwork
+    val header: @Composable () -> Unit = {
         Row(
-            modifier = Modifier.fillMaxWidth().height(24.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            StatusDot(animatedDot, 10.dp)
+            if (!grouped) StatusDot(animatedDot, 10.dp)
             Text(
                 text = kind.displayName,
                 color = Nf.Text,
                 fontWeight = FontWeight.Bold,
-                fontSize = 17.sp,
-                lineHeight = 22.sp,
+                fontSize = if (grouped) 15.sp else 17.sp,
+                lineHeight = if (grouped) 20.sp else 22.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -666,13 +1010,14 @@ private fun NetworkCard(
                 enter = fadeIn(tween(350)),
                 exit = fadeOut(tween(250))
             ) {
-                Tag("Вы здесь", Nf.Green.copy(alpha = 0.12f), Nf.GreenText, borderColor = Nf.Green.copy(alpha = 0.65f))
+                Tag("Вы здесь", Color(0x14FFFFFF), Color(0xFFD4D4D8))
             }
         }
-
+    }
+    val details: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth().height(22.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 22.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -680,16 +1025,16 @@ private fun NetworkCard(
                     text = if (selected != null) StrategyTestManager.getStrategyName(selected, context) else "Способ не выбран",
                     color = Nf.Text,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
+                    fontSize = if (grouped) 15.sp else 16.sp,
                     lineHeight = 22.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                if (recommended) Tag("Рекомендуем", Color(0x12FFFFFF), Nf.TextSub, height = 22.dp, size = 11)
+                if (recommended && !grouped) Tag("Рекомендуем", Color(0x12FFFFFF), Nf.TextSub, height = 22.dp, size = 11)
             }
             Row(
-                modifier = Modifier.fillMaxWidth().height(20.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -703,8 +1048,8 @@ private fun NetworkCard(
                         text = statusText,
                         color = animatedStatus,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
+                        fontSize = if (grouped) 12.sp else 13.sp,
+                        lineHeight = if (grouped) 16.sp else 18.sp,
                         maxLines = 1
                     )
                 } else {
@@ -712,16 +1057,25 @@ private fun NetworkCard(
                         text = statusText,
                         color = animatedStatus,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        maxLines = 1,
+                        fontSize = if (grouped) 12.sp else 13.sp,
+                        lineHeight = if (grouped) 16.sp else 18.sp,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
+            if (!unmeasured) CheckedAtLine(kind, isCurrent, result, hidden = showBar || result == null)
         }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+    }
+    val actions: @Composable () -> Unit = {
+        if (selected == null && !busy) {
+            NfButton(
+                text = "Выбрать способ",
+                style = NfButtonStyle.Secondary,
+                enabled = !StrategyTestManager.isTesting,
+                onClick = onChange
+            )
+        } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             NfButton(
                 text = "Проверить",
                 style = NfButtonStyle.Secondary,
@@ -741,66 +1095,100 @@ private fun NetworkCard(
             )
         }
     }
+    if (!grouped) {
+        NfCard(modifier = modifier, borderColor = animatedBorder, contentModifier = Modifier.animateContentSize(tween(300))) {
+            header()
+            details()
+            if (!dimmed) actions()
+        }
+        return
+    }
+    Column(
+        modifier = modifier.fillMaxWidth().animateContentSize(tween(300)).padding(horizontal = 10.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            CardIcon(kindIcon(kind))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                header()
+                details()
+            }
+        }
+        if (!dimmed) actions()
+    }
+}
+
+@Composable
+private fun CardIcon(icon: ImageVector) {
+    Box(
+        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x0FFFFFFF)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = null, tint = Nf.Text, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun networksBorder(current: NetworkKind?): Color {
+    val context = LocalContext.current
+    val version = StrategyTestManager.selectionVersion
+    val result = if (current == null || version < 0) null else StrategyTestManager.resultFor(current, StrategyTestManager.selectedStrategyFor(context, current))
+    val target = when {
+        StrategyTestManager.isVerifying -> Nf.Bright.copy(alpha = 0.35f)
+        result != null && result.totalOk == 0 -> Nf.Red.copy(alpha = 0.40f)
+        else -> Nf.Line
+    }
+    val color by animateColorAsState(target, tween(450), label = "networksBorder")
+    return color
 }
 
 @Composable
 private fun CheckCard(
     scope: VerifyScope,
-    onScopeChange: (VerifyScope) -> Unit,
     onVerify: (VerifyScope, String?) -> Unit,
     focusRequester: FocusRequester,
     navBarFocusRequester: FocusRequester
 ) {
     val busy = StrategyTestManager.isVerifying
     val failure = !busy && StrategyTestManager.verifyIsError && StrategyTestManager.verifyMessage.isNotBlank()
-    val tvCard = LocalIsTv.current
-    NfCard(modifier = if (tvCard) Modifier else Modifier.height(214.dp)) {
-        Text(
-            "Проверка конфигов",
-            color = Nf.Text,
-            fontWeight = FontWeight.Bold,
-            fontSize = 17.sp,
-            lineHeight = 22.sp,
-            maxLines = 1,
-            modifier = Modifier.height(22.dp)
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().height(20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (failure) {
-                StatusDot(Nf.Red)
-                Text(
-                    "Проверка прервалась: ${StrategyTestManager.verifyMessage.replace('\n', ' ')}",
-                    color = Nf.RedText,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else {
-                Text(
-                    "Найдём самый надёжный способ.",
-                    color = Nf.TextSub,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    maxLines = 1
-                )
+    NfCard {
+        val title: @Composable () -> Unit = {
+            Text(
+                "Проверить все способы",
+                color = Nf.Text,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                lineHeight = 22.sp,
+                maxLines = 1,
+                modifier = Modifier.heightIn(min = 22.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (failure) {
+                    StatusDot(Nf.Red)
+                    Text(
+                        "Проверка прервалась: ${StrategyTestManager.verifyMessage.replace('\n', ' ')}",
+                        color = Nf.RedText,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Text(
+                        "И выбрать лучший из найденных.",
+                        color = Nf.TextSub,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp
+                    )
+                }
             }
         }
-
-        if (!tvCard) {
-            NfSegmented(
-                options = listOf("Wi-Fi", "Мобильная", "Обе сети"),
-                selectedIndex = scope.ordinal,
-                enabled = !busy,
-                indicatorColor = Nf.Blue,
-                selectedTextColor = Color.White,
-                onSelect = { onScopeChange(VerifyScope.values()[it]) }
-            )
-        }
+        title()
 
         NfButton(
             text = when {
@@ -819,10 +1207,14 @@ private fun CheckCard(
 }
 
 @Composable
-private fun StageIllustration(icon: ImageVector, tint: Color, aura: Color, iconBackground: Color, iconBorder: Color, spinning: Boolean) {
+internal fun StageIllustration(icon: ImageVector, tint: Color, aura: Color, iconBackground: Color, iconBorder: Color, spinning: Boolean) {
     val animationsEnabled = rememberAnimationsEnabled()
-    val compact = LocalConfiguration.current.screenHeightDp < 700
-    val height = if (compact) 170.dp else 250.dp
+    val screenHeight = LocalConfiguration.current.screenHeightDp
+    val height = when {
+        !spinning && LocalIsTv.current -> 96.dp
+        screenHeight < (if (spinning) 700 else 860) -> 170.dp
+        else -> 250.dp
+    }
     val spin = rememberInfiniteTransition(label = "stageSpin")
     val angle by spin.animateFloat(
         initialValue = 0f,
@@ -861,13 +1253,24 @@ private fun StageIllustration(icon: ImageVector, tint: Color, aura: Color, iconB
 @Composable
 private fun ScanStage(
     scanning: Boolean,
+    onSettings: () -> Unit,
     bottomReserve: Dp,
     focusRequester: FocusRequester,
     navBarFocusRequester: FocusRequester
 ) {
     val context = LocalContext.current
+    var breakSheetVisible by remember { mutableStateOf(false) }
+    var scanSheetVisible by remember { mutableStateOf(false) }
+    val foundNothing = StrategyTestManager.scanFoundNothing
+    val viaCloudflare = com.rupleide.netfix.core.dpibypass.WarpBackup.enabled
+    val canBeQuick = remember(viaCloudflare) { com.rupleide.netfix.core.dpibypass.WarpBackup.available(context) }
+    LaunchedEffect(Unit) { com.rupleide.netfix.core.dpibypass.WarpBackup.refresh(context) }
+    LaunchedEffect(com.rupleide.netfix.core.dpibypass.WarpBackup.scanRequested) { if (com.rupleide.netfix.core.dpibypass.WarpBackup.takeScanRequest()) StrategyTestManager.startTesting(context) }
+    val screenHeight = LocalConfiguration.current.screenHeightDp
+    val crowded = foundNothing || StrategyTestManager.scanVideoNowhere || StrategyTestManager.scanErrorText != null || LocalDensity.current.fontScale > 1.1f
     val lowScreen = !com.rupleide.netfix.ui.components.LocalIsTv.current &&
-        androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 560
+        (if (scanning) screenHeight < 560 else screenHeight < (if (canBeQuick) 820 else 740) || crowded)
+    val tv = LocalIsTv.current
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
@@ -875,7 +1278,12 @@ private fun ScanStage(
                 .then(if (lowScreen) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .widthIn(max = 520.dp)
                 .statusBarsPadding()
-                .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = bottomReserve + 16.dp),
+                .padding(
+                    start = if (tv) com.rupleide.netfix.ui.components.NfTv.ContentStart else 24.dp,
+                    end = if (tv) com.rupleide.netfix.ui.components.NfTv.Safe else 24.dp,
+                    top = 12.dp,
+                    bottom = bottomReserve + 16.dp
+                ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -888,8 +1296,8 @@ private fun ScanStage(
                 )
             }
 
-            StageIllustration(
-                icon = if (scanning) Icons.Default.Refresh else Icons.Default.Search,
+            if (scanning || !viaCloudflare || !LocalIsTv.current) StageIllustration(
+                icon = if (scanning) Icons.Default.Refresh else if (foundNothing) Icons.Default.Warning else Icons.Default.Search,
                 tint = Nf.Text,
                 aura = if (scanning) Nf.Bright.copy(alpha = 0.16f) else Nf.Bright.copy(alpha = 0.10f),
                 iconBackground = Nf.Glass,
@@ -903,7 +1311,7 @@ private fun ScanStage(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = if (scanning && StrategyTestManager.scanFinalTotal > 0) "Уточняем результат…" else if (scanning) "Ищем способ…" else "Подберите способ обхода",
+                    text = if (scanning && StrategyTestManager.scanFinalTotal > 0) "Уточняем результат…" else if (scanning) "Ищем способ…" else if (viaCloudflare) "YouTube через Cloudflare" else if (foundNothing) "Способ не нашёлся" else if (canBeQuick) "Включите YouTube" else "Подберите способ обхода",
                     color = Nf.Text,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 24.sp,
@@ -911,8 +1319,8 @@ private fun ScanStage(
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = if (scanning && StrategyTestManager.scanFinalTotal > 0) "Все способы проверены. Сейчас подробно проверяем лучшие. Это займёт около минуты." else if (scanning) "Можно свернуть приложение, проверка продолжится." else if (StrategyTestManager.scanVideoNowhere) "В прошлом подборе сайты YouTube открылись, а видео не загрузилось ни на одном способе. Проверьте ролик. Если не играет, откройте помощника." else "NetFix сам найдёт способ, который работает у вашего интернета.",
-                    color = if (!scanning && StrategyTestManager.scanVideoNowhere) Nf.Yellow else Nf.TextSub,
+                    text = if (scanning && StrategyTestManager.scanFinalTotal > 0) "Подбор закончен. Сейчас подробно проверяем " + (if (StrategyTester.checksAll(context.getPreferences())) "каждый рабочий." else "лучшие. Это займёт около минуты.") else if (scanning) "Можно свернуть приложение, проверка продолжится." else if (viaCloudflare) "Подбор нужен, если Cloudflare не ответит или не откроется Discord." else if (foundNothing && canBeQuick) (if (com.rupleide.netfix.core.dpibypass.WarpBackup.justFailed) "Cloudflare тоже не подключился. Нажмите внизу «Если ничего не помогло»." else "Попробуйте Cloudflare, подбор ему не нужен.") else if (foundNothing) "Попробуйте ещё раз с большим числом способов или нажмите внизу «Если ничего не помогло»." else if (canBeQuick) "Через Cloudflare обычно до минуты. Подбор нужен, если он не поможет." else "NetFix сам найдёт способ, который работает у вашего интернета.",
+                    color = Nf.TextSub,
                     fontWeight = FontWeight.Medium,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -928,9 +1336,9 @@ private fun ScanStage(
                 val shownTotal = if (inFinal) finalTotal else total
                 val fraction = if (shownTotal > 0) done / shownTotal.toFloat() else 0f
                 val found = StrategyTestManager.testResults.count { StrategyTester.isSuccessfulStatus(it.third) }
-                NfCard(modifier = Modifier.height(104.dp)) {
+                NfCard(modifier = Modifier.heightIn(min = 104.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().height(22.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 22.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -951,7 +1359,7 @@ private fun ScanStage(
                     }
                     NfProgress(fraction, height = 8, indeterminate = inFinal && done == 0)
                     Row(
-                        modifier = Modifier.fillMaxWidth().height(18.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 18.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -1009,21 +1417,42 @@ private fun ScanStage(
                     )
                 }
             } else {
-                Text(
-                    text = "Займёт 2–3 минуты",
-                    color = Nf.TextSub,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 13.sp
-                )
+                StrategyTestManager.scanErrorText?.let {
+                    Text(it, color = Nf.Yellow, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 18.sp, textAlign = TextAlign.Center)
+                }
+                if (viaCloudflare && canBeQuick) com.rupleide.netfix.ui.components.YoutubeRouteCard()
+                val quickFirst = canBeQuick && !viaCloudflare
+                val pickInSheet = canBeQuick && !LocalIsTv.current
+                if (quickFirst) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        NfButton(
+                            text = "Включить через Cloudflare",
+                            onClick = { com.rupleide.netfix.core.dpibypass.WarpBackup.startQuickly(context) },
+                            modifier = Modifier.focusRequester(focusRequester)
+                        )
+                        if (LocalIsTv.current || (LocalConfiguration.current.screenWidthDp >= 340 && LocalDensity.current.fontScale <= 1.1f)) com.rupleide.netfix.ui.components.NewBadge(
+                            id = com.rupleide.netfix.core.whatsnew.WhatsNewIds.ROUTE_108,
+                            modifier = Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 10.dp),
+                            openWhatsNew = false,
+                            onLight = !LocalIsTv.current
+                        )
+                    }
+                } else if (LocalIsTv.current || !canBeQuick) {
+                    ScanDepthPicker()
+                }
                 NfButton(
-                    text = "Сканировать сеть",
-                    onClick = { StrategyTestManager.startTesting(context) },
-                    modifier = Modifier
-                        .focusRequester(focusRequester)
+                    text = if (foundNothing) "Подобрать ещё раз" else "Подобрать способ",
+                    style = if (canBeQuick) NfButtonStyle.Secondary else NfButtonStyle.Primary,
+                    onClick = { if (pickInSheet) scanSheetVisible = true else StrategyTestManager.startTesting(context) },
+                    modifier = (if (quickFirst) Modifier else Modifier.focusRequester(focusRequester))
                         .focusProperties { down = navBarFocusRequester }
                 )
+                if (!LocalIsTv.current) LinkText("Настройки YouTube", onClick = onSettings)
+                if (foundNothing || StrategyTestManager.scanVideoNowhere) BreakThroughEntry(onClick = { breakSheetVisible = true })
             }
         }
+        ScanSheet(visible = scanSheetVisible, again = false, onClose = { scanSheetVisible = false })
+        BreakThroughConfirmSheet(visible = breakSheetVisible, onClose = { breakSheetVisible = false })
     }
 }
 
@@ -1052,7 +1481,7 @@ private fun SheetProgress(
 
 private fun verifyRows(context: android.content.Context): List<VerifyRow> {
     val single = StrategyTestManager.verifySingle
-    return StrategyTestManager.verifyKinds.mapNotNull { kind ->
+    return StrategyTestManager.verifyKinds.filterNot { it in StrategyTestManager.verifyFailedKinds }.mapNotNull { kind ->
         val result = (if (single != null) {
             StrategyTestManager.resultFor(kind, single)
         } else {
@@ -1074,7 +1503,7 @@ private fun ResultRow(row: VerifyRow, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(72.dp)
+            .heightIn(min = 72.dp)
             .clip(shape)
             .background(Nf.Surface)
             .border(1.dp, Nf.LineSoft, shape)
@@ -1084,15 +1513,12 @@ private fun ResultRow(row: VerifyRow, modifier: Modifier = Modifier) {
     ) {
         Icon(imageVector = kindIcon(row.kind), contentDescription = null, tint = Nf.TextSub, modifier = Modifier.size(22.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(row.kind.displayName, color = Nf.Text, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Text(row.strategyName, color = Nf.TextSub, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-        }
-        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StatusDot(row.verdict.dotColor)
-                Text(if (row.verdict.label == "Работает частично") "Частично" else row.verdict.label, color = row.verdict.textColor, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(row.kind.displayName, color = Nf.Text, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 20.sp, modifier = Modifier.weight(1f))
+                Text("сайты ${row.totalOk} из ${row.total}", color = Nf.TextSub, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp)
             }
-            Text("${row.totalOk} из ${row.total} адресов", color = Nf.TextSub, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text(row.strategyName, color = Nf.TextSub, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp)
+            StatusLine(shortLabel(row.verdict), row.verdict.textColor, row.verdict.dotColor)
         }
     }
 }
@@ -1128,8 +1554,9 @@ private fun VerifySheet(visible: Boolean, onClose: () -> Unit) {
             Icons.Default.WifiOff,
             Nf.Yellow,
             false,
-            if (needs == NetworkKind.Wifi) "Включите Wi-Fi" else "Включите мобильные данные",
-            "Проверка продолжится сама, как только сеть появится.",
+            StrategyTestManager.neededNetworkText(needs),
+            if (needs == NetworkKind.Mobile && StrategyTestManager.verifyWifiInTheWay) "С ним телефон отключает мобильную сеть. Проверка продолжится сама."
+            else "Проверка продолжится сама, как только сеть появится.",
             "Свернуть"
         )
         verifying -> SheetHead(
@@ -1193,7 +1620,7 @@ private fun CheckProgressBanner(name: String, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(88.dp)
+            .heightIn(min = 88.dp)
             .clip(shape)
             .background(Nf.Bright.copy(alpha = 0.08f))
             .border(1.dp, Nf.Bright.copy(alpha = 0.35f), shape)
@@ -1217,7 +1644,7 @@ private fun CheckResultBanner(name: String, result: RankedConfig, modifier: Modi
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(88.dp)
+            .heightIn(min = 88.dp)
             .clip(shape)
             .background(verdict.dotColor.copy(alpha = 0.10f))
             .border(1.dp, verdict.dotColor.copy(alpha = 0.35f), shape)
@@ -1229,7 +1656,7 @@ private fun CheckResultBanner(name: String, result: RankedConfig, modifier: Modi
             Text("$name · ${verdict.label}", color = verdict.textColor, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         }
         Text(
-            "${result.hostBreakdown} · открыто ${result.totalOk} из ${result.total}",
+            "${result.hostBreakdown}${result.video?.takeIf { it.shortText != verdict.label }?.let { " · ${it.detailText}" }.orEmpty()}",
             color = Nf.TextSub,
             fontWeight = FontWeight.Medium,
             fontSize = 12.sp,
@@ -1258,6 +1685,7 @@ private fun ChangeSheet(kind: NetworkKind?, onClose: () -> Unit, onVerify: (Veri
     var nameDraft by remember { mutableStateOf("") }
     var addName by remember { mutableStateOf("") }
     var addCommand by remember { mutableStateOf("") }
+    var editSource by remember { mutableStateOf<String?>(null) }
     val sortPrefs = remember { context.getSharedPreferences(context.packageName + "_preferences", android.content.Context.MODE_PRIVATE) }
     var sortKeys by remember {
         mutableStateOf(
@@ -1275,6 +1703,7 @@ private fun ChangeSheet(kind: NetworkKind?, onClose: () -> Unit, onVerify: (Veri
             adding = false
             addName = ""
             addCommand = ""
+            editSource = null
         }
     }
     val selectionVersion = StrategyTestManager.selectionVersion
@@ -1311,21 +1740,52 @@ private fun ChangeSheet(kind: NetworkKind?, onClose: () -> Unit, onVerify: (Veri
     val currentName = editingStrategy?.let { StrategyTestManager.getStrategyName(it, context) }.orEmpty()
     val nameChanged = showDetail && nameDraft.trim() != currentName
 
-    val addReady = adding && addName.isNotBlank() && addCommand.isNotBlank()
-    val saveAdd: () -> Unit = {
-        when (val result = StrategyTestManager.addCustomStrategy(context, addCommand, addName.trim().ifBlank { null }, null)) {
+    val addProblem = remember(addCommand) { if (addCommand.isBlank()) null else problemInForm(addCommand) }
+    val addReady = adding && addName.isNotBlank() && addCommand.isNotBlank() && addProblem == null
+    val leaveForm: () -> Unit = {
+        adding = false
+        addName = ""
+        addCommand = ""
+        editSource = null
+    }
+    val saveNew: () -> Unit = {
+        val source = editSource
+        val typedName = addName.trim()
+        val result = if (source != null) {
+            val keepsBuiltInName = !StrategyTestManager.isCustomStrategy(source) && typedName == StrategyTestManager.getStrategyName(source, context)
+            StrategyEdit.save(context, source, addCommand, if (keepsBuiltInName) "${typedName.take(30)} (изменён)" else typedName)
+        } else {
+            StrategyTestManager.addCustomStrategy(context, addCommand, typedName.ifBlank { null }, null)
+        }
+        when (result) {
             is StrategyTestManager.AddCustomStrategyResult.Added -> {
                 android.widget.Toast.makeText(context, "Способ сохранён", android.widget.Toast.LENGTH_SHORT).show()
                 val selectedNow = StrategyTestManager.selectedStrategyFor(context, shownKind)
                 order = StrategyTestManager.configChoices(shownKind).sortedByDescending { sameStrategy(it, selectedNow) }
-                adding = false
-                addName = ""
-                addCommand = ""
+                if (source != null) {
+                    nameDraft = StrategyTestManager.getStrategyName(result.command, context)
+                    editing = result.command
+                }
+                leaveForm()
             }
             StrategyTestManager.AddCustomStrategyResult.Invalid ->
-                android.widget.Toast.makeText(context, "Адрес не распознан", android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(context, "Команда не подошла", android.widget.Toast.LENGTH_SHORT).show()
             is StrategyTestManager.AddCustomStrategyResult.AlreadyExists ->
                 android.widget.Toast.makeText(context, "Такой способ уже есть: ${result.existingName}", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val saveAdd: () -> Unit = {
+        val source = editSource
+        if (source != null && sanitizePastedByeDpiCommand(addCommand) == sanitizePastedByeDpiCommand(StrategyTester.buildRunnableCommand(source))) {
+            val typedName = addName.trim()
+            if (typedName != StrategyTestManager.getStrategyName(source, context)) {
+                StrategyTestManager.renameStrategy(context, source, typedName)
+            }
+            nameDraft = typedName
+            leaveForm()
+        } else {
+            saveNew()
         }
     }
 
@@ -1339,17 +1799,20 @@ private fun ChangeSheet(kind: NetworkKind?, onClose: () -> Unit, onVerify: (Veri
     NfBottomSheet(
         visible = kind != null,
         onDismiss = when {
+            adding && editSource != null -> leaveForm
             adding -> ({ adding = false })
             showDetail -> commitAndBack
             else -> onClose
         },
         icon = when {
+            adding && editSource != null -> Icons.Default.Settings
             adding -> Icons.Default.Add
             empty -> Icons.Default.Search
             showDetail -> Icons.Default.Settings
             else -> kindIcon(shownKind)
         },
         title = when {
+            adding && editSource != null -> "Изменить способ"
             adding -> "Свой способ"
             empty -> "Пока нечего выбрать"
             showDetail -> currentName
@@ -1357,9 +1820,11 @@ private fun ChangeSheet(kind: NetworkKind?, onClose: () -> Unit, onVerify: (Veri
             else -> "Способ для мобильной сети"
         },
         subtitle = when {
-            adding -> "Название и командная строка способа."
-            empty -> "Просканируйте сеть, и способы появятся здесь."
-            showDetail -> "Название, проверка и удаление способа."
+            adding && editSource?.let { StrategyTestManager.isCustomStrategy(it) } == true -> "После изменения проверьте способ заново."
+            adding && editSource != null -> "Исходный способ останется, изменённый появится рядом."
+            adding -> "Название и команда. Можно вставить код с другого устройства."
+            empty -> "Подберите способ, и он появится здесь."
+            showDetail -> "Название, команда, проверка и удаление."
             else -> "Нажмите, чтобы выбрать способ"
         },
         closeLabel = when {
@@ -1392,7 +1857,7 @@ private fun ChangeSheet(kind: NetworkKind?, onClose: () -> Unit, onVerify: (Veri
         }
     ) { entry ->
         if (empty) {
-            NfButton("Сканировать сеть", style = NfButtonStyle.Secondary, modifier = entry(0), onClick = {
+            NfButton("Подобрать способ", style = NfButtonStyle.Secondary, modifier = entry(0), onClick = {
                 onClose()
                 StrategyTestManager.startTesting(context)
             })
@@ -1417,12 +1882,15 @@ private fun ChangeSheet(kind: NetworkKind?, onClose: () -> Unit, onVerify: (Veri
                         AddStrategyForm(
                             name = addName,
                             command = addCommand,
+                            problem = addProblem,
                             onNameChange = { addName = it.take(40) },
                             onCommandChange = { pasted ->
                                 val shared = if (pasted.contains(com.rupleide.netfix.core.dpibypass.StrategyShare.MARKER)) {
                                     com.rupleide.netfix.core.dpibypass.StrategyShare.extract(pasted)
                                 } else null
-                                addCommand = shared?.command ?: pasted
+                                val coded = if (shared == null) StrategyCode.strategyFor(pasted) else null
+                                addCommand = shared?.command ?: coded?.let { StrategyTester.buildRunnableCommand(it) } ?: pasted
+                                if (addName.isBlank() && coded != null) addName = StrategyTestManager.getStrategyName(coded, context).take(40)
                                 if (addName.isBlank() && shared?.name != null) addName = shared.name.take(40)
                             },
                             entry = entry
@@ -1436,6 +1904,12 @@ private fun ChangeSheet(kind: NetworkKind?, onClose: () -> Unit, onVerify: (Veri
                             nameText = nameDraft,
                             onNameChange = { nameDraft = it.take(40) },
                             entry = entry,
+                            onEdit = {
+                                addName = nameDraft.trim().ifBlank { StrategyTestManager.getStrategyName(screenKey, context) }
+                                addCommand = StrategyTester.buildRunnableCommand(screenKey)
+                                editSource = screenKey
+                                adding = true
+                            },
                             onVerify = { scope, only ->
                                 checked = only
                                 onVerify(scope, only)
@@ -1457,11 +1931,11 @@ private fun ChangeSheet(kind: NetworkKind?, onClose: () -> Unit, onVerify: (Veri
                             Row(
                                 modifier = entry(0)
                                     .fillMaxWidth()
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(shape)
                                     .background(Nf.Red.copy(alpha = 0.10f))
                                     .border(1.dp, Nf.Red.copy(alpha = 0.30f), shape)
-                                    .padding(horizontal = 14.dp),
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
@@ -1471,7 +1945,8 @@ private fun ChangeSheet(kind: NetworkKind?, onClose: () -> Unit, onVerify: (Veri
                                     color = Nf.RedText,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 13.sp,
-                                    maxLines = 1,
+                                    lineHeight = 18.sp,
+                                    maxLines = 4,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -1519,7 +1994,7 @@ private fun AddStrategyRow(modifier: Modifier = Modifier, enabled: Boolean, onCl
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
             .nfTvFocus(corner = 14.dp, wide = true)
             .clip(shape)
@@ -1576,10 +2051,17 @@ private fun AddStrategyRow(modifier: Modifier = Modifier, enabled: Boolean, onCl
     }
 }
 
+private fun problemInForm(text: String): String? = when {
+    StrategyCode.looksLikeCode(text) -> "Такого кода нет в этой версии NetFix. Обновите приложение на обоих устройствах"
+    text.trim().startsWith("NF", ignoreCase = true) -> "В коде должно быть шесть знаков после NF-"
+    else -> StrategyCommandCheck.problemIn(text, ownProxyAllowed = true)
+}
+
 @Composable
 private fun AddStrategyForm(
     name: String,
     command: String,
+    problem: String?,
     onNameChange: (String) -> Unit,
     onCommandChange: (String) -> Unit,
     entry: @Composable (Int) -> Modifier
@@ -1615,7 +2097,18 @@ private fun AddStrategyForm(
                 cursorBrush = SolidColor(Nf.Bright),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 132.dp)
                     .nfTvKeyboardOnCenter()
+            )
+        }
+        if (problem != null) {
+            Text(
+                text = problem,
+                color = Nf.RedText,
+                fontWeight = FontWeight.Medium,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
             )
         }
     }
@@ -1688,7 +2181,7 @@ private fun ConfigRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .heightIn(min = 72.dp)
             .graphicsLayer { alpha = if (busy && !checking) 0.6f else 1f }
             .nfTvFocus(corner = 14.dp, inside = true)
             .clip(shape)
@@ -1701,7 +2194,7 @@ private fun ConfigRow(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight()
+                .heightIn(min = 72.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -1709,7 +2202,8 @@ private fun ConfigRow(
                 ) {
                     if (!isSelected) StrategyTestManager.chooseConfigFor(context, kind, strategy)
                     onSelected()
-                },
+                }
+                .padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1726,7 +2220,7 @@ private fun ConfigRow(
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
                     lineHeight = 20.sp,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -1742,7 +2236,7 @@ private fun ConfigRow(
                 }
             }
             Row(
-                modifier = Modifier.fillMaxWidth().height(16.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1753,19 +2247,78 @@ private fun ConfigRow(
                     text = when {
                         checking -> "Проверяем…"
                         result == null -> "Не проверен"
-                        else -> result.hostBreakdown
+                        else -> listOfNotNull(result.video?.shortText, result.hostBreakdown).joinToString("\n")
                     },
                     color = if (checking) Nf.Bright else verdict.textColor,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
         }
         GearButton(enabled = !busy, onClick = onOpen)
+    }
+}
+
+@Composable
+private fun CommandBlock(command: String, enabled: Boolean, onEdit: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val haptics = rememberNetFixHaptics()
+    val isTv = LocalIsTv.current
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .nfTvFocus(corner = 12.dp, grow = 1f)
+            .clip(shape)
+            .background(Nf.Surface)
+            .border(1.dp, Nf.Line, shape)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = enabled) {
+                haptics(NetFixHaptic.Tap)
+                onEdit()
+            }
+            .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = if (isTv) 14.dp else 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Команда",
+                    color = Nf.TextSub,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+                if (enabled) Icon(androidx.compose.material.icons.Icons.Default.Edit, contentDescription = "Изменить", tint = Nf.TextSub, modifier = Modifier.size(14.dp))
+            }
+            Text(
+                text = command,
+                color = Nf.Text,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                maxLines = 6,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (!isTv) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(shape)
+                    .clickable {
+                        haptics(NetFixHaptic.Tap)
+                        com.rupleide.netfix.core.help.HelpReport.copyText(context, command)
+                        android.widget.Toast.makeText(context, "Команда скопирована", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = "Скопировать команду", tint = Nf.TextSub, modifier = Modifier.size(18.dp))
+            }
+        }
     }
 }
 
@@ -1778,6 +2331,7 @@ private fun ConfigDetail(
     nameText: String,
     onNameChange: (String) -> Unit,
     entry: @Composable (Int) -> Modifier,
+    onEdit: () -> Unit,
     onVerify: (VerifyScope, String?) -> Unit,
     onSelected: () -> Unit,
     onDeleted: () -> Unit
@@ -1792,6 +2346,8 @@ private fun ConfigDetail(
     }
     val canDelete = !usedByAnyNetwork && !busy
     var confirmDelete by remember(strategy) { mutableStateOf(false) }
+    val command = remember(strategy) { StrategyTester.buildRunnableCommand(strategy) }
+    var qrVisible by remember(strategy) { mutableStateOf(false) }
     LaunchedEffect(confirmDelete) {
         if (confirmDelete) {
             kotlinx.coroutines.delay(4000L)
@@ -1812,7 +2368,7 @@ private fun ConfigDetail(
         Column(
             modifier = entry(0)
                 .fillMaxWidth()
-                .height(88.dp)
+                .heightIn(min = 88.dp)
                 .clip(shape)
                 .background(verdict.dotColor.copy(alpha = if (result == null) 0.06f else 0.10f))
                 .border(1.dp, verdict.dotColor.copy(alpha = if (result == null) 0.20f else 0.35f), shape)
@@ -1820,13 +2376,13 @@ private fun ConfigDetail(
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
         ) {
             StatusLine(
-                text = verdict.label + if (result != null) " · открыто ${result.totalOk} из ${result.total}" else "",
+                text = verdict.label + if (result != null) " · сайты ${result.totalOk} из ${result.total}" else "",
                 color = verdict.textColor,
                 dotColor = verdict.dotColor
             )
             Text(
                 text = if (result != null) {
-                    "${kind.displayName} · ${result.hostBreakdown}"
+                    "${kind.displayName} · ${result.hostBreakdown}${result.video?.takeIf { it.shortText != verdict.label }?.let { "\n${it.detailText}" }.orEmpty()}"
                 } else {
                     "${kind.displayName} · нажмите «Проверить»"
                 },
@@ -1845,6 +2401,8 @@ private fun ConfigDetail(
         placeholder = "Название способа",
         modifier = entry(1)
     )
+
+    CommandBlock(command = command, enabled = !busy, onEdit = onEdit, modifier = entry(2))
 
     Row(modifier = entry(2).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         NfButton(
@@ -1874,12 +2432,38 @@ private fun ConfigDetail(
         NfButton(
             text = "Поделиться способом",
             style = NfButtonStyle.Secondary,
-            onClick = { com.rupleide.netfix.ui.components.shareStrategy(context, nameText, strategy) }
+            onClick = {
+                if (command.length <= StrategyCode.MAX_QR_LENGTH && command.all { it.code < 128 }) {
+                    qrVisible = true
+                } else {
+                    com.rupleide.netfix.ui.components.shareStrategy(context, nameText, strategy)
+                }
+            }
         )
         com.rupleide.netfix.ui.components.NewBadge(
-            id = com.rupleide.netfix.core.whatsnew.WhatsNewIds.SHARE_107,
+            id = com.rupleide.netfix.core.whatsnew.WhatsNewIds.CODE_108,
             modifier = Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 10.dp),
             openWhatsNew = false
+        )
+    }
+
+    if (qrVisible) {
+        val code = remember(strategy) { StrategyCode.codeOf(strategy) }
+        com.rupleide.netfix.ui.components.QrLinkDialog(
+            url = command,
+            label = nameText.ifBlank { "Способ NetFix" },
+            onDismiss = { qrVisible = false },
+            displayText = if (code != null) {
+                "Код: $code\nВведите его на другом устройстве в «Добавить свой способ». Нужна такая же версия NetFix или новее."
+            } else {
+                "Отсканируйте камерой, скопируйте команду и вставьте её на другом устройстве в «Добавить свой способ»."
+            },
+            displayMaxLines = 8,
+            actionLabel = "Отправить текстом",
+            onAction = {
+                qrVisible = false
+                com.rupleide.netfix.ui.components.shareStrategy(context, nameText, strategy)
+            }
         )
     }
 
@@ -1920,7 +2504,7 @@ private fun toastFor(rows: List<VerifyRow>): ResultToast {
             noneWorking -> "Способ не работает"
             else -> "Проверка завершена"
         },
-        lines = rows.map { "${if (it.kind == NetworkKind.Wifi) "Wi-Fi" else "Мобильная"} · ${it.strategyName}: открыто ${it.totalOk} из ${it.total}" },
+        lines = rows.map { "${if (it.kind == NetworkKind.Wifi) "Wi-Fi" else "Мобильная"} · ${it.strategyName}: сайты ${it.totalOk} из ${it.total}" },
         tint = when {
             allWorking -> Nf.Green
             noneWorking -> Nf.Red
@@ -1928,6 +2512,12 @@ private fun toastFor(rows: List<VerifyRow>): ResultToast {
         },
         icon = if (noneWorking) Icons.Default.Warning else Icons.Default.Check
     )
+}
+
+@Composable
+private fun Modifier.nfEnterOnOpen(openedAt: Long, index: Int): Modifier {
+    val justOpened = remember { android.os.SystemClock.uptimeMillis() - openedAt < 700L }
+    return if (justOpened) nfEnter(index) else this
 }
 
 @Composable

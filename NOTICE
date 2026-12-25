@@ -11,3 +11,6 @@ Third-party components:
 - ByeByeDPI: copyright romanvht (https://github.com/romanvht/ByeByeDPI)
 - tg-ws-proxy-android: copyright amurcanov (https://github.com/amurcanov/tg-ws-proxy-android)
 - tg-ws-proxy: copyright Flowseal (https://github.com/Flowseal/tg-ws-proxy)
+- Root mode: based on the work of krajcik (https://github.com/rupleide/NetFixMobile/pull/9)
+- usque-app: copyright (c) 2025 Diniboy1123, (c) 2026 GeorgeXie2333, MIT License (https://github.com/GeorgeXie2333/usque-app)
+  Licenses of its libraries: app/src/main/assets/third_party_warp.txt

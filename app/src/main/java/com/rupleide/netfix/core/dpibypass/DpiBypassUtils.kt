@@ -150,11 +150,12 @@ fun sanitizePastedByeDpiCommand(raw: String): String {
     return keptTokens.joinToString(" ")
 }
 
-enum class AppListMode { AllTraffic, SelectedAppsOnly }
+enum class AppListMode { AllTraffic, SelectedAppsOnly, AllExceptSelected }
 
 const val APP_LIST_TYPE_KEY: String = "applist_type"
 private const val APP_LIST_TYPE_ALL_TRAFFIC = "disable"
 private const val APP_LIST_TYPE_SELECTED_ONLY = "whitelist"
+private const val APP_LIST_TYPE_ALL_EXCEPT = "blacklist"
 
 val defaultYoutubeApps: Set<String> = setOf(
     "org.smarttube.stable",
@@ -200,6 +201,8 @@ fun android.content.pm.PackageManager.launchIntentWithLeanback(packageName: Stri
 fun SharedPreferences.appListMode(): AppListMode =
     when (getString(APP_LIST_TYPE_KEY, APP_LIST_TYPE_SELECTED_ONLY)) {
         APP_LIST_TYPE_ALL_TRAFFIC -> AppListMode.AllTraffic
+        APP_LIST_TYPE_ALL_EXCEPT ->
+            if (CompatibilityManager.allExceptAppsEnabled(this)) AppListMode.AllExceptSelected else AppListMode.AllTraffic
         else -> AppListMode.SelectedAppsOnly
     }
 
@@ -207,6 +210,7 @@ fun SharedPreferences.setAppListMode(mode: AppListMode) {
     val storedValue = when (mode) {
         AppListMode.AllTraffic -> APP_LIST_TYPE_ALL_TRAFFIC
         AppListMode.SelectedAppsOnly -> APP_LIST_TYPE_SELECTED_ONLY
+        AppListMode.AllExceptSelected -> APP_LIST_TYPE_ALL_EXCEPT
     }
     edit().putString(APP_LIST_TYPE_KEY, storedValue).apply()
 }
@@ -219,8 +223,28 @@ fun SharedPreferences.selectedAppsWithDefaults(): Set<String> = withAiApps(store
 
 val downloaderBypassApps: Set<String> = setOf("com.deniscerri.ytdl")
 
+val moreVideoApps: Set<String> = setOf(
+    "app.rvx.android.youtube",
+    "app.morphe.android.youtube",
+    "org.polymorphicshade.tubular",
+    "InfinityLoop1309.NewPipeEnhanced",
+    "com.github.libretube",
+    "com.futo.platformplayer"
+)
+
+val moreBypassApps: Set<String> = setOf("io.gh.reisxd.tizentube.cobalt")
+
+val optionalBypassApps: Set<String> = setOf(
+    "com.google.android.apps.photos",
+    "com.google.android.apps.tachyon",
+    "com.spotify.music",
+    "com.spotify.tv.android",
+    "ru.fourpda.client",
+    "com.fgl27.twitch"
+)
+
 fun SharedPreferences.rememberAiAppChoice(packageName: String, selected: Boolean) {
-    if (packageName !in aiBypassApps && packageName !in downloaderBypassApps) return
+    if (packageName !in aiBypassApps && packageName !in downloaderBypassApps && packageName !in moreVideoApps && packageName !in moreBypassApps) return
     val removed = getStringSet(AI_APPS_REMOVED_KEY, emptySet()).orEmpty().toMutableSet()
     val changed = if (selected) removed.remove(packageName) else removed.add(packageName)
     if (changed) edit().putStringSet(AI_APPS_REMOVED_KEY, removed).apply()
@@ -229,7 +253,9 @@ fun SharedPreferences.rememberAiAppChoice(packageName: String, selected: Boolean
 fun SharedPreferences.aiAppsToAdd(): Set<String> {
     val ai = if (com.rupleide.netfix.core.compat.CompatibilityManager.aiAppsInBypassEnabled(this)) aiBypassApps else emptySet()
     val downloaders = if (com.rupleide.netfix.core.compat.CompatibilityManager.ytdlnisInBypassEnabled(this)) downloaderBypassApps else emptySet()
-    return ai + downloaders - getStringSet(AI_APPS_REMOVED_KEY, emptySet()).orEmpty()
+    val videoApps = if (com.rupleide.netfix.core.compat.CompatibilityManager.moreVideoAppsEnabled(this)) moreVideoApps else emptySet()
+    val newApps = if (CompatibilityManager.moreBypassAppsEnabled(this)) moreBypassApps else emptySet()
+    return ai + downloaders + videoApps + newApps - getStringSet(AI_APPS_REMOVED_KEY, emptySet()).orEmpty()
 }
 
 private fun SharedPreferences.storedOrDefaultApps(): Set<String> {
@@ -305,6 +331,9 @@ fun SharedPreferences.rememberStrategyForNetwork(kind: NetworkKind, strategy: St
 fun Context.applyStrategyForCurrentNetwork(): Boolean {
     val kind = currentNetworkKind() ?: return false
     val prefs = getSharedPreferences(packageName + "_preferences", Context.MODE_PRIVATE)
+    if (kind == NetworkKind.Mobile && com.rupleide.netfix.core.compat.CompatibilityManager.strategyPerOperatorEnabled(prefs)) {
+        switchOperatorStrategy(prefs, mobileOperatorCode())
+    }
     val networkStrategy = prefs.strategyForNetwork(kind) ?: return false
     if (prefs.getString(ACTIVE_STRATEGY_KEY, null) == networkStrategy) return false
     prefs.edit()
@@ -337,7 +366,7 @@ fun createNetFixNotification(context: Context, vpnActive: Boolean = true): Notif
         .setOngoing(true)
         .setContentTitle("NetFix")
         .setContentText(if (vpnActive && ServiceManager.rootMode(context)) "Обход DPI через root"
-            else if (vpnActive) "Подключение защищено" else "Работает только прокси Telegram")
+            else if (vpnActive) "Обход работает" else "Работает только прокси Telegram")
         .setContentIntent(
             PendingIntent.getActivity(
                 context,
@@ -404,7 +433,7 @@ fun createConnectionNotification(
         .setSmallIcon(R.drawable.ic_notification)
         .setSilent(true)
         .setContentTitle("NetFix")
-        .setContentText("Подключение защищено")
+        .setContentText("Обход работает")
         .setContentIntent(
             PendingIntent.getActivity(
                 context,

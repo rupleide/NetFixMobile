@@ -1,13 +1,15 @@
 package com.rupleide.netfix.core.dnscheck
 
 import android.content.Context
-import android.util.Log
+import com.rupleide.netfix.core.debug.AppDebugManager as Log
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import com.rupleide.netfix.core.compat.CompatibilityManager
 import com.rupleide.netfix.core.compat.TunnelDnsMode
 import com.rupleide.netfix.core.dpibypass.currentNetworkKind
 import com.rupleide.netfix.core.dpibypass.getPreferences
+import com.rupleide.netfix.core.help.AiCheck
+import com.rupleide.netfix.core.help.AiVerdict
 import com.rupleide.netfix.core.help.HelpHostCheck
 import com.rupleide.netfix.core.help.HelpProbes
 import com.rupleide.netfix.core.help.HostVerdict
@@ -48,7 +50,11 @@ data class DnsCheckResult(
     val direct: Boolean = false
 ) {
     val okTargets: Int get() = TunnelDnsCheck.targets.count { verdictFor(it) == HostVerdict.Ok }
-    val totalTargets: Int get() = TunnelDnsCheck.targets.size
+    val totalTargets: Int
+        get() = TunnelDnsCheck.targets.count { verdictFor(it) != null }.takeIf { it > 0 } ?: TunnelDnsCheck.targets.size
+
+    fun aiVerdict(target: DnsCheckTarget): AiVerdict? =
+        AiCheck.judge(target.label, verdicts.filterKeys { it in target.hosts })
 
     fun verdictFor(target: DnsCheckTarget): HostVerdict? {
         val found = target.hosts.mapNotNull { verdicts[it] }
@@ -83,9 +89,25 @@ object TunnelDnsCheck {
 
     @Volatile private var honestAi = false
 
-    val targets: List<DnsCheckTarget> get() = if (honestAi) honestTargets else baseTargets
+    @Volatile private var moreAiSites = false
 
-    fun unconfirmed(target: DnsCheckTarget): Boolean = honestAi && target.label == "Gemini"
+    val extraAiTargets = listOf(
+        DnsCheckTarget("Grok", listOf("grok.com", "accounts.x.ai")),
+        DnsCheckTarget("Claude", listOf("claude.ai/cdn-cgi/trace", "api.anthropic.com"))
+    )
+
+    private val baseWithMoreAi = baseTargets + extraAiTargets
+    private val honestWithMoreAi = honestTargets + extraAiTargets
+
+    val targets: List<DnsCheckTarget>
+        get() = when {
+            honestAi && moreAiSites -> honestWithMoreAi
+            honestAi -> honestTargets
+            moreAiSites -> baseWithMoreAi
+            else -> baseTargets
+        }
+
+    fun unconfirmed(target: DnsCheckTarget): Boolean = target.label == "Grok" || honestAi && target.label == "Gemini"
 
     private val geminiHosts = setOf("gemini.google.com", "robinfrontend-pa.googleapis.com")
 
@@ -115,7 +137,9 @@ object TunnelDnsCheck {
     fun hasResults(network: String): Boolean = results.keys.any { it.startsWith("$network|") }
 
     fun load(context: Context) {
-        honestAi = CompatibilityManager.honestAiCheckEnabled(context.applicationContext.getPreferences())
+        val settings = context.applicationContext.getPreferences()
+        honestAi = CompatibilityManager.honestAiCheckEnabled(settings)
+        moreAiSites = CompatibilityManager.moreAiSitesEnabled(settings)
         if (loaded) return
         loaded = true
         val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(RESULTS_KEY, null) ?: return
@@ -178,6 +202,13 @@ object TunnelDnsCheck {
             queued.add(key)
         }
         return checkQueued(app, networkKey(app), key, server, systemDns)
+    }
+
+    suspend fun checkForPhone(context: Context, hostname: String, labels: List<String>): DnsCheckResult {
+        val app = context.applicationContext
+        withContext(Dispatchers.Main) { load(app) }
+        val hosts = targets.filter { it.label in labels }.flatMap { it.hosts }
+        return checkThrough(null, listOf(hostname), hostname, encrypted = true, hosts = hosts)
     }
 
     private suspend fun checkQueued(
@@ -278,20 +309,20 @@ object TunnelDnsCheck {
         return viaNetFix ?: if (allowDirect && !scanRunning) checkThrough(null, addresses, shownAddress, encrypted) else noPath
     }
 
-    private suspend fun checkThrough(port: Int?, addresses: List<String>, shownAddress: String?, encrypted: Boolean): DnsCheckResult {
+    private suspend fun checkThrough(port: Int?, addresses: List<String>, shownAddress: String?, encrypted: Boolean, hosts: List<String> = allHosts): DnsCheckResult {
         val started = System.nanoTime()
-        val first = withContext(Dispatchers.IO) { resolveLikeTunnel(allHosts.first(), addresses, port, encrypted) }
+        val first = withContext(Dispatchers.IO) { resolveLikeTunnel(hosts.first(), addresses, port, encrypted) }
         val answerMs = if (first != null) (System.nanoTime() - started) / 1_000_000 else -1
         if (first == null) {
             Log.i(TAG, "DNS $shownAddress не ответил ${if (port == null) "напрямую" else "через NetFix"}")
-            return DnsCheckResult(shownAddress, -1, allHosts.associateWith { HostVerdict.Blocked }, "DNS не отвечает", direct = port == null)
+            return DnsCheckResult(shownAddress, -1, hosts.associateWith { HostVerdict.Blocked }, "DNS не отвечает", direct = port == null)
         }
         val answering = first.second
         val ordered = if (answering == null) addresses else listOf(answering) + (addresses - answering)
         val verdicts = coroutineScope {
-            allHosts.map { host ->
+            hosts.map { host ->
                 async(Dispatchers.IO) {
-                    val resolved = if (host == allHosts.first()) first.first else resolveLikeTunnel(host, ordered, port, encrypted)?.first
+                    val resolved = if (host == hosts.first()) first.first else resolveLikeTunnel(host, ordered, port, encrypted)?.first
                     host to (resolved?.let { verdictFor(host, it, port) } ?: HostVerdict.Blocked)
                 }
             }.awaitAll().toMap()
