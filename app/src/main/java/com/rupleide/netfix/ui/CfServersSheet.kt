@@ -11,8 +11,12 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rupleide.netfix.core.tgproxy.CfProxyChecker
 import com.rupleide.netfix.core.tgproxy.CfServerResult
@@ -22,6 +26,7 @@ import com.rupleide.netfix.ui.components.Nf
 import com.rupleide.netfix.ui.components.NfBottomSheet
 import com.rupleide.netfix.ui.components.NfButton
 import com.rupleide.netfix.ui.components.NfButtonStyle
+import com.rupleide.netfix.ui.components.NfInputField
 import com.rupleide.netfix.ui.components.NfProgress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -33,6 +38,7 @@ fun CfServersSheet(visible: Boolean, onDismiss: () -> Unit, onPinnedChange: (Str
     var running by remember { mutableStateOf(false) }
     var runRequest by remember { mutableIntStateOf(0) }
     var pinned by remember(visible) { mutableStateOf(TgProxyController.pinnedCfDomain(context)) }
+    var customInput by remember(visible) { mutableStateOf(pinned ?: "") }
     val total = remember(visible) { CfProxyChecker.knownDomains(context).size }
 
     LaunchedEffect(runRequest) {
@@ -126,5 +132,18 @@ fun CfServersSheet(visible: Boolean, onDismiss: () -> Unit, onPinnedChange: (Str
                 fontWeight = FontWeight.Medium
             )
         }
+        NfInputField(
+            value = customInput,
+            onValueChange = { customInput = it },
+            placeholder = "Свой Cloudflare-воркер: https://my.workers.dev/apiws или my.workers.dev/{host}",
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            isError = customInput.isNotBlank() && customInput.trim().length < 4
+        )
+        NfButton(
+            text = if (customInput.isNotBlank() && pinned == customInput.trim()) "Закреплено" else "Применить свой воркер",
+            style = if (customInput.isNotBlank() && pinned == customInput.trim()) NfButtonStyle.Tinted else NfButtonStyle.Secondary,
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            onClick = { choose(customInput.trim().takeIf { it.isNotBlank() }) }
+        )
     }
 }

@@ -54,8 +54,12 @@ object CfProxyChecker {
     }
 
     fun normalizeDomain(raw: String): String? {
-        val decoded = decodeDomain(raw.trim()).trim().lowercase().trimEnd('.')
-        return decoded.takeIf { it.isNotEmpty() && it.endsWith(CF_SUFFIX) }
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val decoded = decodeDomain(trimmed).trim().lowercase().trimEnd('.')
+        if (decoded.endsWith(CF_SUFFIX)) return decoded
+        // Для кастомного воркера сохраняем как есть (но без лишних пробелов)
+        return trimmed.takeIf { it.contains('.') }
     }
 
     fun defaultDomains(): List<String> = encodedDefaults.mapNotNull { normalizeDomain(it) }
@@ -92,9 +96,9 @@ object CfProxyChecker {
         }
     }
 
-    private fun upgradeRequest(host: String): ByteArray {
+    private fun upgradeRequest(host: String, path: String = "/apiws"): ByteArray {
         val key = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        return ("GET /apiws HTTP/1.1\r\n" +
+        return ("GET $path HTTP/1.1\r\n" +
             "Host: $host\r\n" +
             "Upgrade: websocket\r\n" +
             "Connection: Upgrade\r\n" +
@@ -110,11 +114,11 @@ object CfProxyChecker {
         else -> CfServerResult(baseDomain, CfServerState.Fails, -1, "ответ $code")
     }
 
-    private fun probePlain(baseDomain: String, host: String, address: InetAddress, started: Long): CfServerResult? = try {
+    private fun probePlain(baseDomain: String, host: String, address: InetAddress, started: Long, path: String = "/apiws"): CfServerResult? = try {
         Socket().use { raw ->
             raw.connect(InetSocketAddress(address, 80), CONNECT_TIMEOUT_MS)
             raw.soTimeout = CONNECT_TIMEOUT_MS
-            raw.getOutputStream().write(upgradeRequest(host))
+            raw.getOutputStream().write(upgradeRequest(host, path))
             raw.getOutputStream().flush()
             val statusLine = BufferedReader(InputStreamReader(raw.getInputStream(), Charsets.US_ASCII)).readLine().orEmpty()
             val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
@@ -125,10 +129,27 @@ object CfProxyChecker {
     }
 
     fun probe(baseDomain: String, plainFirst: Boolean = false): CfServerResult {
-        val host = "kws$PROBE_DC.$baseDomain"
+        val isWorker = !baseDomain.trim().lowercase().endsWith(CF_SUFFIX)
+        val (host, path) = if (isWorker) {
+            val noScheme = baseDomain.trim()
+                .removePrefix("https://")
+                .removePrefix("http://")
+            val slashIdx = noScheme.indexOf('/')
+            val rawHost = (if (slashIdx >= 0) noScheme.substring(0, slashIdx) else noScheme)
+                .trim().trimEnd('.').lowercase()
+            val rawPath = if (slashIdx >= 0) noScheme.substring(slashIdx) else ""
+            val template = if (rawPath.isEmpty() || rawPath == "/") "/{host}" else rawPath
+            val resolvedPath = template
+                .replace("{host}", "kws$PROBE_DC.web.telegram.org")
+                .replace("{dc}", PROBE_DC.toString())
+            rawHost to resolvedPath
+        } else {
+            "kws$PROBE_DC.$baseDomain" to "/apiws"
+        }
+
         val started = System.currentTimeMillis()
         val address = resolve(host) ?: return CfServerResult(baseDomain, CfServerState.Fails, -1, "адрес не найден")
-        if (plainFirst) probePlain(baseDomain, host, address, started)?.let { return it }
+        if (plainFirst) probePlain(baseDomain, host, address, started, path)?.let { return it }
         return try {
             Socket().use { raw ->
                 raw.connect(InetSocketAddress(address, 443), CONNECT_TIMEOUT_MS)
@@ -139,7 +160,7 @@ object CfProxyChecker {
                     if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, tls.session)) {
                         return CfServerResult(baseDomain, CfServerState.Fails, -1, "чужой сертификат")
                     }
-                    tls.outputStream.write(upgradeRequest(host))
+                    tls.outputStream.write(upgradeRequest(host, path))
                     tls.outputStream.flush()
                     val statusLine = BufferedReader(InputStreamReader(tls.inputStream, Charsets.US_ASCII)).readLine().orEmpty()
                     val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0

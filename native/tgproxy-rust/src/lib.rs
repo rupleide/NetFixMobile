@@ -266,11 +266,23 @@ pub unsafe extern "C" fn SetCfProxyConfig(
     CFPROXY_ENABLED.store(enabled != 0, Ordering::Relaxed);
     CFPROXY_PRIORITY.store(priority != 0, Ordering::Relaxed);
     let user_domain = cstr_to_string(c_user_domain);
+    let custom = crate::cfproxy::parse_custom_worker(&user_domain);
+
     let mut cfg = CFPROXY.write();
     cfg.user_domain = user_domain.clone();
-    if !user_domain.is_empty() {
+    cfg.custom_worker = custom.clone();
+
+    if let Some(cw) = custom {
+        cfg.domains = vec![cw.host.clone()];
+        cfg.active = cw.host.clone();
+        crate::balancer::BALANCER.write().update_domains_list(&cfg.domains);
+    } else if !user_domain.is_empty() {
         cfg.domains = vec![user_domain.clone()];
-        cfg.active = user_domain;
+        cfg.active = user_domain.clone();
+        crate::balancer::BALANCER.write().update_domains_list(&cfg.domains);
+    } else {
+        drop(cfg);
+        crate::cfproxy::init_cfproxy_domains();
     }
 }
 
