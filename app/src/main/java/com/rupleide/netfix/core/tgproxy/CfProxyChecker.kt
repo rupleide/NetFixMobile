@@ -54,8 +54,12 @@ object CfProxyChecker {
     }
 
     fun normalizeDomain(raw: String): String? {
-        val decoded = decodeDomain(raw.trim()).trim().lowercase().trimEnd('.')
-        return decoded.takeIf { it.isNotEmpty() && (it.endsWith(CF_SUFFIX) || it.contains('.')) }
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val decoded = decodeDomain(trimmed).trim().lowercase().trimEnd('.')
+        if (decoded.endsWith(CF_SUFFIX)) return decoded
+        // Для кастомного воркера сохраняем как есть (но без лишних пробелов)
+        return trimmed.takeIf { it.contains('.') }
     }
 
     fun defaultDomains(): List<String> = encodedDefaults.mapNotNull { normalizeDomain(it) }
@@ -125,9 +129,24 @@ object CfProxyChecker {
     }
 
     fun probe(baseDomain: String, plainFirst: Boolean = false): CfServerResult {
-        val isWorker = !baseDomain.lowercase().endsWith(CF_SUFFIX)
-        val host = if (isWorker) baseDomain else "kws$PROBE_DC.$baseDomain"
-        val path = if (isWorker) "/kws$PROBE_DC.web.telegram.org" else "/apiws"
+        val isWorker = !baseDomain.trim().lowercase().endsWith(CF_SUFFIX)
+        val (host, path) = if (isWorker) {
+            val noScheme = baseDomain.trim()
+                .removePrefix("https://")
+                .removePrefix("http://")
+            val slashIdx = noScheme.indexOf('/')
+            val rawHost = (if (slashIdx >= 0) noScheme.substring(0, slashIdx) else noScheme)
+                .trim().trimEnd('.').lowercase()
+            val rawPath = if (slashIdx >= 0) noScheme.substring(slashIdx) else ""
+            val template = if (rawPath.isEmpty() || rawPath == "/") "/{host}" else rawPath
+            val resolvedPath = template
+                .replace("{host}", "kws$PROBE_DC.web.telegram.org")
+                .replace("{dc}", PROBE_DC.toString())
+            rawHost to resolvedPath
+        } else {
+            "kws$PROBE_DC.$baseDomain" to "/apiws"
+        }
+
         val started = System.currentTimeMillis()
         val address = resolve(host) ?: return CfServerResult(baseDomain, CfServerState.Fails, -1, "адрес не найден")
         if (plainFirst) probePlain(baseDomain, host, address, started, path)?.let { return it }
