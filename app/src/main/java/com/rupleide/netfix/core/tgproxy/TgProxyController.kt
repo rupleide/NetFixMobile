@@ -142,6 +142,10 @@ object TgProxyController {
     fun pinnedCfDomain(context: Context): String? =
         getSharedPrefs(context).getString(KEY_CF_PINNED_DOMAIN, null)?.takeIf { it.isNotBlank() }
 
+    // Свой Cloudflare-воркер (не встроенный .co.uk-домен) нельзя молча сбрасывать на «Авто» — его в списке нет.
+    fun isCfWorkerDomain(domain: String?): Boolean =
+        domain != null && domain.isNotBlank() && !domain.trim().lowercase().endsWith(".co.uk")
+
     fun pinCfDomain(context: Context, domain: String?) {
         val appContext = context.applicationContext
         val editor = getSharedPrefs(appContext).edit()
@@ -317,11 +321,12 @@ object TgProxyController {
                         NativeProxy.flushPools()
                     }
                     TgProxyRecoveryAction.RestartCore -> {
-                        if (pinnedCfDomain(appContext) != null) {
+                        val pinned = pinnedCfDomain(appContext)
+                        if (pinned != null && !isCfWorkerDomain(pinned)) {
                             Log.w("TgProxyController", "Прокси завис с закреплённым сервером Cloudflare: возвращаю автоматический выбор")
                             pinCfDomain(appContext, null)
                         } else {
-                            Log.w("TgProxyController", "Прокси по-прежнему завис: перезапускаю ядро")
+                            Log.w("TgProxyController", if (pinned != null) "Прокси завис на своём воркере: перезапускаю ядро, воркер сохранён" else "Прокси по-прежнему завис: перезапускаю ядро")
                             restartCore(appContext)
                         }
                     }
