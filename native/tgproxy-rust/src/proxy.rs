@@ -1500,15 +1500,29 @@ fn start_cf_pool_keeper(cancel: CancellationToken) {
 // ---------------------------------------------------------------------------
 
 async fn try_cfproxy_base_domain(dc: i32, base_domain: &str) -> (Option<RawWebSocket>, String) {
-    let base_domain = normalize_cf_domain(base_domain);
-    if base_domain.is_empty() {
-        return (None, String::new());
-    }
-    let remaining = cfproxy_429_cooldown_remaining(&base_domain);
+    let custom_worker = CFPROXY.read().custom_worker.clone();
+
+    // Для пользовательского воркера: TLS/SNI-хост — это хост воркера, а не "kws{dc}.web.telegram.org".
+    // Целевой сервер Telegram подставляется в путь по шаблону (например "/kws2.web.telegram.org").
+    let (connect_host, req_path, cooldown_key) = if let Some(cw) = custom_worker {
+        let tg_host = format!("kws{}.web.telegram.org", dc);
+        let path = cw.path_template
+            .replace("{host}", &tg_host)
+            .replace("{dc}", &dc.to_string());
+        (cw.host.clone(), path, cw.host)
+    } else {
+        let norm = normalize_cf_domain(base_domain);
+        if norm.is_empty() {
+            return (None, String::new());
+        }
+        (format!("kws{}.{}", dc, norm), "/apiws".to_string(), norm)
+    };
+
+    let remaining = cfproxy_429_cooldown_remaining(&cooldown_key);
     if remaining > Duration::ZERO {
         ldebug!(
             " CF skip {}: 429 cooldown {:.0}s",
-            base_domain,
+            cooldown_key,
             remaining.as_secs_f64().ceil()
         );
         return (None, String::new());
@@ -1518,34 +1532,33 @@ async fn try_cfproxy_base_domain(dc: i32, base_domain: &str) -> (Option<RawWebSo
         None => return (None, String::new()),
     };
 
-    let domain = format!("kws{}.{}", dc, base_domain);
-    ldebug!(" CF try {}", domain);
+    ldebug!(" CF try {}", connect_host);
 
-    let (ws, resolved_ip, err) = cf_connect_domain(&domain, "/apiws", 5.0).await;
+    let (ws, resolved_ip, err) = cf_connect_domain(&connect_host, &req_path, 5.0).await;
     if let Some(e) = err {
         // ВАЖНО (как в Go): cooldown ставим ТОЛЬКО при HTTP 429, иначе
         // любой reset/timeout выжигал бы домены и плодил лавину cooldown.
         if is_http_status_error(&e, 429) {
-            mark_cfproxy_429_cooldown(&base_domain, &e);
+            mark_cfproxy_429_cooldown(&cooldown_key, &e);
         }
         if !resolved_ip.is_empty() {
             log_cf_conn_error(
-                &format!(" CF fail {} via {}: {}", domain, resolved_ip, e.compact()),
+                &format!(" CF fail {} via {}: {}", connect_host, resolved_ip, e.compact()),
                 &e,
             );
         } else {
-            log_cf_conn_error(&format!(" CF fail {}: {}", domain, e.compact()), &e);
+            log_cf_conn_error(&format!(" CF fail {}: {}", connect_host, e.compact()), &e);
         }
         return (None, String::new());
     }
 
-    clear_cfproxy_429_cooldown(&base_domain);
+    clear_cfproxy_429_cooldown(&cooldown_key);
     if !resolved_ip.is_empty() {
-        ldebug!(" CF ok {} via {}", domain, resolved_ip);
+        ldebug!(" CF ok {} via {}", connect_host, resolved_ip);
     } else {
-        ldebug!(" CF ok {} via hostname", domain);
+        ldebug!(" CF ok {} via hostname", connect_host);
     }
-    (ws, base_domain)
+    (ws, cooldown_key)
 }
 
 // Только устанавливает WS-соединение через CF, НЕ трогая conn.

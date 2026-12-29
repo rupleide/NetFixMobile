@@ -64,8 +64,15 @@ pub static TG_CF_FAILOVER: AtomicBool = AtomicBool::new(false);
 pub static TG_EARLY_RETRY: AtomicBool = AtomicBool::new(false);
 pub static TG_FASTER_FALLBACK: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone, Default)]
+pub struct CustomWorker {
+    pub host: String,          // например: "my-proxy.user.workers.dev"
+    pub path_template: String, // например: "/{host}" или "/apiws"
+}
+
 pub struct CfproxyConfig {
     pub user_domain: String,
+    pub custom_worker: Option<CustomWorker>,
     pub domains: Vec<String>,
     pub active: String,
     pub cache_dir: String,
@@ -74,6 +81,7 @@ pub struct CfproxyConfig {
 pub static CFPROXY: Lazy<RwLock<CfproxyConfig>> = Lazy::new(|| {
     RwLock::new(CfproxyConfig {
         user_domain: String::new(),
+        custom_worker: None,
         domains: Vec::new(),
         active: String::new(),
         cache_dir: String::new(),

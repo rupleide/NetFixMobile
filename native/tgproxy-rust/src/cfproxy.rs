@@ -53,6 +53,53 @@ pub fn normalize_cf_domain(s: &str) -> String {
     decoded
 }
 
+// Ключ кулдауна: любая непустая строка (домен ИЛИ хост воркера), без требования ".co.uk".
+fn cfproxy_cooldown_key(domain: &str) -> String {
+    let mut d = domain.trim().to_lowercase();
+    while d.ends_with('.') {
+        d.pop();
+    }
+    d
+}
+
+// Парсит пользовательский URL воркера Cloudflare: принимает и "https://my.workers.dev/apiws",
+// и просто "my.workers.dev" или "my.workers.dev/{host}". Встроенные домены .co.uk воркером не считаем.
+pub fn parse_custom_worker(raw: &str) -> Option<CustomWorker> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Если это старый встроенный домен .co.uk — не считаем его воркером.
+    if !normalize_cf_domain(trimmed).is_empty() {
+        return None;
+    }
+
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+
+    let (host_part, path_part) = match without_scheme.find('/') {
+        Some(idx) => (&without_scheme[..idx], &without_scheme[idx..]),
+        None => (without_scheme, ""),
+    };
+
+    let host = host_part.trim().trim_end_matches('.').to_lowercase();
+    if host.is_empty() || !host.contains('.') {
+        return None;
+    }
+
+    // Если путь не задан или просто "/", по умолчанию передаём целевой хост в пути: "/{host}"
+    // (воркер на стороне CF сможет прочитать его из pathname).
+    let path_template = if path_part.is_empty() || path_part == "/" {
+        "/{host}".to_string()
+    } else {
+        path_part.to_string()
+    };
+
+    Some(CustomWorker { host, path_template })
+}
+
 pub fn default_cfproxy_domains() -> Vec<String> {
     let mut domains = Vec::with_capacity(CFPROXY_ENC.len());
     for enc in CFPROXY_ENC {
@@ -89,7 +136,7 @@ pub fn clear_cfproxy_429_cooldowns() {
 }
 
 pub fn clear_cfproxy_429_cooldown(domain: &str) {
-    let d = normalize_cf_domain(domain);
+    let d = cfproxy_cooldown_key(domain);
     if d.is_empty() {
         return;
     }
@@ -143,7 +190,7 @@ pub fn next_cfproxy_429_cooldown_delay(prev: &Cfproxy429State, retry_after: Dura
 }
 
 pub fn mark_cfproxy_429_cooldown(domain: &str, err: &WsError) {
-    let d = normalize_cf_domain(domain);
+    let d = cfproxy_cooldown_key(domain);
     if d.is_empty() {
         return;
     }
@@ -171,7 +218,7 @@ pub fn mark_cfproxy_429_cooldown(domain: &str, err: &WsError) {
 }
 
 pub fn cfproxy_429_cooldown_remaining(domain: &str) -> Duration {
-    let d = normalize_cf_domain(domain);
+    let d = cfproxy_cooldown_key(domain);
     if d.is_empty() {
         return Duration::ZERO;
     }
@@ -273,10 +320,19 @@ pub fn init_cfproxy_domains() {
     let defaults = default_cfproxy_domains();
     let cached = load_cfproxy_domains_from_cache();
 
+    // Клонируем хост воркера ДО взятия write-блокировки, чтобы не было конфликта заимствований.
+    let worker_host = CFPROXY.read().custom_worker.as_ref().map(|cw| cw.host.clone());
     let mut cfg = CFPROXY.write();
+    if let Some(host) = worker_host {
+        cfg.domains = vec![host.clone()];
+        cfg.active = host;
+        crate::balancer::BALANCER.write().update_domains_list(&cfg.domains);
+        return;
+    }
     if !cfg.user_domain.is_empty() {
         let ud = cfg.user_domain.clone();
         cfg.domains = vec![ud.clone()];
+        cfg.active = ud.clone();
         crate::balancer::BALANCER.write().update_domains_list(&cfg.domains);
         return;
     }
